@@ -14,27 +14,37 @@ export function getWeaponGripPlacement(
   socket: THREE.Object3D,
   attachment: WeaponAttachmentConfig,
 ): { direction: THREE.Vector3; position: THREE.Vector3 } {
-  const isHandBone = socket.name === 'hand_R' || socket.name === 'RightHand';
-  if (attachment.socketName !== 'hand_R') {
+  const isElfWeaponSocket = attachment.socketName === 'ElfWeaponSocket';
+  if (attachment.socketName !== 'hand_R' && !isElfWeaponSocket) {
     return {
       direction: new THREE.Vector3(0, -1, 0),
       position: new THREE.Vector3(),
     };
   }
-  if (!isHandBone || !(socket instanceof THREE.Bone)) {
+  const handBone = socket instanceof THREE.Bone
+    ? socket
+    : isElfWeaponSocket && socket.parent instanceof THREE.Bone
+      ? socket.parent
+      : null;
+  if (!handBone
+    || (isElfWeaponSocket && handBone.name !== 'hand_R')
+    || (attachment.socketName === 'hand_R'
+      && handBone.name !== 'hand_R'
+      && handBone.name !== 'RightHand')) {
     throw new Error(`Weapon attachment requires an animated hand bone; received "${socket.name}".`);
   }
 
   rig.updateWorldMatrix(true, true);
   socket.updateWorldMatrix(true, false);
-  const parent = socket.parent;
-  if (!parent) throw new Error(`The weapon hand "${socket.name}" has no parent bone.`);
+  handBone.updateWorldMatrix(true, false);
+  const parent = handBone.parent;
+  if (!parent) throw new Error(`The weapon hand "${handBone.name}" has no parent bone.`);
 
   const parentPosition = parent.getWorldPosition(new THREE.Vector3());
-  const socketPosition = socket.getWorldPosition(new THREE.Vector3());
-  const worldDirection = socketPosition.sub(parentPosition);
+  const handPosition = handBone.getWorldPosition(new THREE.Vector3());
+  const worldDirection = handPosition.sub(parentPosition);
   if (worldDirection.lengthSq() < 1e-8) {
-    throw new Error(`The weapon hand "${socket.name}" has no measurable direction from its parent.`);
+    throw new Error(`The weapon hand "${handBone.name}" has no measurable direction from its parent.`);
   }
   const direction = worldDirection
     .applyQuaternion(socket.getWorldQuaternion(new THREE.Quaternion()).invert())
@@ -45,7 +55,7 @@ export function getWeaponGripPlacement(
   let totalWeight = 0;
   rig.traverse((object) => {
     if (!(object instanceof THREE.SkinnedMesh)) return;
-    const joint = object.skeleton.bones.indexOf(socket);
+    const joint = object.skeleton.bones.indexOf(handBone);
     if (joint < 0) return;
     const positions = object.geometry.getAttribute('position');
     const skinIndices = object.geometry.getAttribute('skinIndex');
@@ -71,7 +81,7 @@ export function getWeaponGripPlacement(
     }
   });
   if (totalWeight === 0) {
-    throw new Error(`Could not resolve the palm center: no skinned vertices use "${socket.name}".`);
+    throw new Error(`Could not resolve the palm center: no skinned vertices use "${handBone.name}".`);
   }
 
   return {
