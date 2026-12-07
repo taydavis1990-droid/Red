@@ -18,6 +18,7 @@ let rig;
 try {
   const { GRAB3D_DWARF, PLAYER_CHARACTER_ASSETS } = await server.ssrLoadModule('/src/actors/CharacterAssetConfig.ts');
   const { GLTFCharacterRig } = await server.ssrLoadModule('/src/actors/GLTFCharacterRig.ts');
+  const { createDwarfCombatAnimations } = await server.ssrLoadModule('/src/actors/DwarfCombatAnimations.ts');
   const bytes = fs.readFileSync('public/assets/characters/races/dwarf-rigged-75k.glb');
   const gltf = await new Promise((resolve, reject) => {
     new GLTFLoader().parse(
@@ -29,6 +30,7 @@ try {
   });
 
   assert.equal(PLAYER_CHARACTER_ASSETS.Dwarf, GRAB3D_DWARF, 'Dwarf uses its imported runtime model');
+  assert.equal(GRAB3D_DWARF.runSpeed, 2.5, 'Dwarf movement uses its configured slower speed');
   assert.deepEqual(gltf.animations.map(({ name }) => name).sort(), ['run', 'walk']);
   assert.ok(gltf.animations.every(({ tracks }) => tracks.some(({ name }) => name === 'Hips.position')),
     'source locomotion clips contain root translation');
@@ -37,6 +39,7 @@ try {
     { scene: clone(gltf.scene), animations: gltf.animations },
     GRAB3D_DWARF,
     { releaseModel() {} },
+    createDwarfCombatAnimations(gltf.scene),
   );
   assert.ok(rig.model.getObjectByName('RightHand') instanceof THREE.Bone,
     'the configured weapon socket is an animated bone');
@@ -49,6 +52,18 @@ try {
   assert.ok(rig.actions.has('walk'), 'normal movement selects the walk clip');
   rig.update(0.21, 0.5, true, false, false, false, false, false);
   assert.ok(rig.actions.has('run'), 'sprinting selects the available run clip');
+
+  assert.equal(rig.supportsWeaponSweep, true, 'the Dwarf has playable upper-body sword attacks');
+  assert.equal(rig.attackActions.get('attack')?.length, 3, 'light combos provide three Dwarf swing clips');
+  assert.equal(rig.attackActions.get('heavyAttack')?.length, 3, 'heavy combos provide three Dwarf swing clips');
+  assert.equal(GRAB3D_DWARF.attackTimings?.heavy?.length, 3, 'Dwarf heavy attacks have hit timings');
+  const rightArm = rig.model.getObjectByName('RightArm');
+  assert.ok(rightArm instanceof THREE.Bone);
+  const restRotation = rightArm.quaternion.clone();
+  rig.update(1 / 60, 0, false, true, false, false, false, false, 0);
+  rig.update(0.3, 0, false, true, false, false, false, false, 0);
+  assert.ok(rightArm.quaternion.angleTo(restRotation) > 0.1,
+    'the Dwarf sword swing animates its weapon arm');
 
   rig.model.updateMatrixWorld(true);
   const head = rig.model.getObjectByName('Head');

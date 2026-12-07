@@ -14,6 +14,7 @@ import {
   type AttackAnimationTiming,
   type RiggedCharacterAssetConfig,
 } from '../actors/GLTFCharacterRig';
+import { createDwarfCombatAnimations } from '../actors/DwarfCombatAnimations';
 import { ElfMageRig } from '../actors/ElfMageRig';
 import { disposeActorModel } from '../actors/ActorGeometry';
 import { getWeaponAssetConfig, type WeaponAttachmentConfig } from './WeaponConfig';
@@ -414,6 +415,9 @@ export class Player {
       const weaponSocketName = runtimeConfig.weaponSocketName ?? 'WeaponSocket';
       if (!(loaded.scene.getObjectByName(weaponSocketName) instanceof THREE.Bone)) {
         throw new Error(`The weapon socket "${weaponSocketName}" is not a bone in the character model.`);
+      }
+      if (this.character.race === 'Dwarf') {
+        additionalClips = createDwarfCombatAnimations(loaded.scene);
       }
       importedRig = new GLTFCharacterRig(loaded, runtimeConfig, assets, additionalClips);
     } catch (error) {

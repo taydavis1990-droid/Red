@@ -88,14 +88,38 @@ export const PATCH_ANIMATED_KNIGHT: RiggedCharacterAssetConfig = {
 export const GRAB3D_DWARF: RiggedCharacterAssetConfig = {
   path: 'assets/characters/races/dwarf-rigged-75k.glb',
   targetHeight: 1.4,
+  runSpeed: 2.5,
   proceduralFallback: false,
   walkWhenMoving: true,
   rootBoneName: 'Hips',
   inPlaceRootMotionClips: ['walk', 'run'],
+  attackTimings: {
+    light: [
+      { duration: 0.72, hitStart: 0.2, hitEnd: 0.28, damageMultiplier: 1 },
+      { duration: 0.74, hitStart: 0.21, hitEnd: 0.29, damageMultiplier: 1.05 },
+      { duration: 0.78, hitStart: 0.22, hitEnd: 0.3, damageMultiplier: 1.15 },
+    ],
+    heavy: [
+      { duration: 0.92, hitStart: 0.37, hitEnd: 0.46, damageMultiplier: 1.55 },
+      { duration: 0.95, hitStart: 0.38, hitEnd: 0.47, damageMultiplier: 1.65 },
+      { duration: 0.98, hitStart: 0.39, hitEnd: 0.48, damageMultiplier: 1.8 },
+    ],
+  },
+  attackBoneNames: [
+    'Spine',
+    'Spine01',
+    'Spine02',
+    'RightShoulder',
+    'RightArm',
+    'RightForeArm',
+    'RightHand',
+  ],
   animations: {
     walk: 'walk',
     run: 'run',
     sprint: 'run',
+    attack: ['DwarfSwordLightA', 'DwarfSwordLightB', 'DwarfSwordLightC'],
+    heavyAttack: ['DwarfSwordHeavyA', 'DwarfSwordHeavyB', 'DwarfSwordHeavyC'],
   },
   weaponSocketName: 'RightHand',
   review: {
