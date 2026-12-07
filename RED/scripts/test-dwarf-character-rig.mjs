@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { createServer } from 'vite';
 
 globalThis.self = globalThis;
@@ -33,7 +34,7 @@ try {
     'source locomotion clips contain root translation');
 
   rig = new GLTFCharacterRig(
-    { scene: gltf.scene, animations: gltf.animations },
+    { scene: clone(gltf.scene), animations: gltf.animations },
     GRAB3D_DWARF,
     { releaseModel() {} },
   );
@@ -50,6 +51,11 @@ try {
   assert.ok(rig.actions.has('run'), 'sprinting selects the available run clip');
 
   rig.model.updateMatrixWorld(true);
+  const head = rig.model.getObjectByName('Head');
+  assert.ok(head instanceof THREE.Bone, 'the Dwarf head bone remains in model scale');
+  const headHeight = head.getWorldPosition(new THREE.Vector3()).y;
+  assert.ok(headHeight < GRAB3D_DWARF.targetHeight * 1.25,
+    'skeleton animation transforms remain within the configured character height');
   const bounds = new THREE.Box3().setFromObject(rig.model);
   assert.ok(Math.abs((bounds.max.y - bounds.min.y) - GRAB3D_DWARF.targetHeight) < 0.02,
     'the model scales to its configured height');

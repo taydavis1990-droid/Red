@@ -167,6 +167,7 @@ export class GLTFCharacterRig implements CharacterRig {
       throw new Error(`The loaded texture size (${maxTextureSize}px) exceeds the reviewed budget.`);
     }
 
+    loaded.scene.updateMatrixWorld(true);
     const bounds = new THREE.Box3().setFromObject(loaded.scene);
     const sourceHeight = bounds.max.y - bounds.min.y;
     if (!Number.isFinite(sourceHeight) || sourceHeight <= 0 || !Number.isFinite(config.targetHeight) || config.targetHeight <= 0) {
