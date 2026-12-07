@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { createServer } from 'vite';
+
+globalThis.self = globalThis;
+globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+
+const server = await createServer({
+  configFile: './vite.config.ts',
+  server: { middlewareMode: true },
+  appType: 'custom',
+});
+
+const rigs = [];
+try {
+  const { ElfMageRig } = await server.ssrLoadModule('/src/actors/ElfMageRig.ts');
+  const bytes = fs.readFileSync('elf-rigged.glb');
+  const gltf = await new Promise((resolve, reject) => {
+    new GLTFLoader().parse(
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      '',
+      resolve,
+      reject,
+    );
+  });
+
+  for (let sequence = 0; sequence < 3; sequence++) {
+    const rig = new ElfMageRig(
+      { scene: clone(gltf.scene), animations: gltf.animations },
+      1.72,
+      { releaseModel() {} },
+    );
+    rigs.push(rig);
+    rig.model.updateMatrixWorld(true);
+    const initialPosition = rig.weaponSocket.getWorldPosition(new THREE.Vector3());
+    const initialRotation = rig.weaponSocket.getWorldQuaternion(new THREE.Quaternion());
+    rig.update(1 / 60, 0, false, true, false, false, false, false, sequence);
+    rig.update(0.25, 0, false, true, false, false, false, false, sequence);
+    rig.model.updateMatrixWorld(true);
+
+    const swingPosition = rig.weaponSocket.getWorldPosition(new THREE.Vector3());
+    const swingRotation = rig.weaponSocket.getWorldQuaternion(new THREE.Quaternion());
+    assert.ok(swingPosition.distanceTo(initialPosition) > 0.5,
+      `Elf combo ${sequence + 1} moves the weapon hand through a visible swing arc`);
+    assert.ok(2 * Math.acos(Math.abs(swingRotation.dot(initialRotation))) > 0.9,
+      `Elf combo ${sequence + 1} rotates the weapon through a visible swing`);
+  }
+
+  console.log('Elf Mage attack animation checks passed.');
+} finally {
+  rigs.forEach((rig) => rig.dispose());
+  await server.close();
+}

@@ -165,39 +165,45 @@ export class ElfMageRig implements CharacterRig {
     let chestAttackY = 0;
     let chestAttackZ = 0;
     let shoulderAttackX = 0;
+    let shoulderAttackY = 0;
     let shoulderAttackZ = 0;
     let forearmAttackX = 0;
     let forearmAttackY = 0;
     let handAttackY = 0;
     let handAttackZ = 0;
     if (this.attackSequence === 0) {
-      chestAttackX = (-0.12 * anticipation + 0.1 * swing) * attackFade;
-      chestAttackY = (-0.11 * anticipation + 0.16 * swing) * attackFade;
-      chestAttackZ = -0.07 * anticipation * attackFade;
-      shoulderAttackX = (-0.82 * anticipation + 0.72 * swing) * attackFade;
-      shoulderAttackZ = 0.2 * swing * attackFade;
-      forearmAttackX = (0.48 * anticipation - 0.42 * swing) * attackFade;
-      forearmAttackY = -0.18 * swing * attackFade;
-      handAttackY = -0.12 * swing * attackFade;
+      chestAttackX = (-0.22 * anticipation + 0.2 * swing) * attackFade;
+      chestAttackY = (-0.24 * anticipation + 0.32 * swing) * attackFade;
+      chestAttackZ = -0.16 * anticipation * attackFade;
+      shoulderAttackX = (-1.05 * anticipation + 1.45 * swing) * attackFade;
+      shoulderAttackY = 0.55 * swing * attackFade;
+      shoulderAttackZ = 0.45 * swing * attackFade;
+      forearmAttackX = (0.72 * anticipation - 1.15 * swing) * attackFade;
+      forearmAttackY = -0.38 * swing * attackFade;
+      handAttackY = -0.28 * swing * attackFade;
+      handAttackZ = 0.15 * swing * attackFade;
     } else if (this.attackSequence === 1) {
-      chestAttackX = -0.08 * anticipation * attackFade;
-      chestAttackY = (0.27 * anticipation - 0.32 * swing) * attackFade;
-      chestAttackZ = 0.12 * swing * attackFade;
-      shoulderAttackX = (-0.62 * anticipation + 0.48 * swing) * attackFade;
-      shoulderAttackZ = (0.14 * anticipation - 0.28 * swing) * attackFade;
-      forearmAttackX = (0.36 * anticipation - 0.32 * swing) * attackFade;
-      forearmAttackY = -0.34 * swing * attackFade;
-      handAttackY = 0.2 * swing * attackFade;
-      handAttackZ = -0.12 * swing * attackFade;
+      chestAttackX = (-0.14 * anticipation + 0.12 * swing) * attackFade;
+      chestAttackY = (0.4 * anticipation - 0.48 * swing) * attackFade;
+      chestAttackZ = 0.25 * swing * attackFade;
+      shoulderAttackX = (-0.95 * anticipation + 1.25 * swing) * attackFade;
+      shoulderAttackY = -0.65 * swing * attackFade;
+      shoulderAttackZ = (0.2 * anticipation - 0.55 * swing) * attackFade;
+      forearmAttackX = (0.6 * anticipation - 0.95 * swing) * attackFade;
+      forearmAttackY = -0.65 * swing * attackFade;
+      handAttackY = 0.38 * swing * attackFade;
+      handAttackZ = -0.25 * swing * attackFade;
     } else {
-      chestAttackX = (-0.18 * anticipation + 0.22 * swing) * attackFade;
-      chestAttackY = (-0.2 * anticipation + 0.27 * swing) * attackFade;
-      shoulderAttackX = (-1.25 * anticipation + 0.72 * swing) * attackFade;
-      shoulderAttackZ = -0.18 * anticipation * attackFade;
-      forearmAttackX = (-0.12 * anticipation - 0.42 * swing) * attackFade;
-      forearmAttackY = 0.18 * swing * attackFade;
-      handAttackY = -0.12 * swing * attackFade;
-      handAttackZ = 0.14 * swing * attackFade;
+      chestAttackX = (-0.3 * anticipation + 0.38 * swing) * attackFade;
+      chestAttackY = (-0.35 * anticipation + 0.48 * swing) * attackFade;
+      chestAttackZ = 0.1 * swing * attackFade;
+      shoulderAttackX = (-1.55 * anticipation + 1.35 * swing) * attackFade;
+      shoulderAttackY = 0.8 * swing * attackFade;
+      shoulderAttackZ = (-0.28 * anticipation + 0.35 * swing) * attackFade;
+      forearmAttackX = (-0.25 * anticipation - 1.05 * swing) * attackFade;
+      forearmAttackY = 0.45 * swing * attackFade;
+      handAttackY = -0.25 * swing * attackFade;
+      handAttackZ = 0.32 * swing * attackFade;
     }
 
     this.pose(
@@ -234,7 +240,7 @@ export class ElfMageRig implements CharacterRig {
       'upperarm_R',
       -rightStep * 0.52 - 0.58 * jump - 1.25 * castPower
         - 0.18 * castAnticipation - 0.38 * castRelease + 0.24 * attack + shoulderAttackX,
-      0,
+      shoulderAttackY,
       -0.12 * block + shoulderAttackZ,
     );
     this.pose(
@@ -253,14 +259,14 @@ export class ElfMageRig implements CharacterRig {
     this.pose(
       'upperarm_L',
       -leftStep * 0.52 - 0.58 * jump - 0.5 * castPower
-        - 0.18 * castAnticipation - 0.28 * castRelease - 0.2 * dodge - 0.28 * swing * attackFade,
+        - 0.18 * castAnticipation - 0.28 * castRelease - 0.2 * dodge - 0.55 * swing * attackFade,
       0,
       0.12 * block + 0.08 * castRelease,
     );
     this.pose(
       'forearm_L',
       -0.18 * Math.max(0, leftStep) - 0.3 * jump - 0.38 * castPower
-        - 0.12 * castAnticipation + 0.1 * castRelease,
+        - 0.12 * castAnticipation + 0.1 * castRelease + 0.32 * swing * attackFade,
       0,
       0.12 * block,
     );
