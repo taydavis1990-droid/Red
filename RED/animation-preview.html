@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101619" />
+    <meta name="description" content="Preview local animation assets retargeted onto R.E.D.'s existing Knight rig." />
+    <title>Knight Animation Preview | R.E.D.</title>
+  </head>
+  <body>
+    <main class="animation-gallery">
+      <canvas id="animation-canvas" aria-label="Interactive preview of R.E.D.'s Knight with retargeted animations"></canvas>
+      <aside class="animation-panel">
+        <a class="wordmark" href="./index.html">R.E.D.</a>
+        <p class="eyebrow">REALM OF ETERNAL DRAGONS · LOCAL ANIMATION REVIEW</p>
+        <h1>Knight Animation<br>Preview</h1>
+        <p class="description">Plays candidate source clips on the existing Knight using Three.js skeleton retargeting. The preview is isolated from gameplay and never uploads selected files.</p>
+
+        <p id="preview-status" data-state="loading" role="status">Loading the existing Knight…</p>
+        <div class="view-picker" aria-label="Camera views">
+          <button type="button" data-view="front" aria-pressed="true">Front</button>
+          <button type="button" data-view="side" aria-pressed="false">Side</button>
+          <button type="button" data-view="back" aria-pressed="false">Back</button>
+        </div>
+
+        <label class="field-label" for="animation-source">ANIMATION SOURCE · GLB OR FBX</label>
+        <input id="animation-source" type="file" accept=".glb,.fbx,model/gltf-binary" disabled>
+        <p class="local-note">Unzip the supplied Quaternius archive and choose a UAL1/UAL2 GLB, or choose one of the local MotionSmith FBXs. Files stay in this browser tab.</p>
+
+        <label class="field-label" for="clip-select">SOURCE CLIP</label>
+        <select id="clip-select" aria-label="Select a source animation clip" disabled></select>
+        <div class="playback-row">
+          <button id="play-pause" type="button" disabled>Play clip</button>
+          <label for="speed-control">Speed <output id="speed-value">1.00×</output></label>
+          <input id="speed-control" type="range" min="0.25" max="1.5" step="0.05" value="1" disabled>
+        </div>
+        <label class="checkbox-label"><input id="skeleton-toggle" type="checkbox" disabled> Show Knight skeleton</label>
+        <label class="checkbox-label"><input id="weapon-toggle" type="checkbox" checked disabled> Show mounted Broadsword</label>
+
+        <dl id="animation-report" class="animation-report"></dl>
+        <details class="asset-details">
+          <summary>Source clips, rig &amp; compatibility report</summary>
+          <pre id="animation-details">Waiting for the Knight asset…</pre>
+        </details>
+        <p class="license-note"><strong>License:</strong> The supplied Quaternius archive includes CC0 1.0 terms. The MotionSmith FBXs have no verified creator or license and are local-preview only; do not redistribute or integrate them without provenance. Previewing a file is not license approval.</p>
+        <p class="test-note"><strong>Integration status:</strong> no gameplay clips or combat timing are changed by this page. Visual browser testing is required before integration.</p>
+        <a class="back-link" href="./asset-preview.html">← Character &amp; Creature Gallery</a>
+      </aside>
+      <p id="view-caption" class="view-caption">FRONT VIEW</p>
+    </main>
+    <script type="module" src="./src/animation-preview.ts"></script>
+  </body>
+</html>

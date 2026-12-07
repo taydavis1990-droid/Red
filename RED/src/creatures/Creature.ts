@@ -5,11 +5,12 @@ import type { AssetManager } from '../core/AssetManager';
 import { createCreatureRig, type CreatureRig } from '../actors/CreatureRig';
 import { disposeActorModel } from '../actors/ActorGeometry';
 import { loadCreatureAsset, type GLTFCreatureRig } from './CreatureAssetLoader';
-import type { CreatureAssetConfig } from './CreatureAssetConfig';
+import type { CreatureAssetConfig, DragonBossStyle } from './CreatureAssetConfig';
 
 export interface CreatureBossConfig {
   id: string;
   name: string;
+  style?: DragonBossStyle;
   health: number;
   damage: number;
   range: number;
@@ -17,6 +18,29 @@ export interface CreatureBossConfig {
   modelHeight?: number;
   hoverHeight?: number;
 }
+
+export interface DragonAttack {
+  style: DragonBossStyle;
+  type: 'projectile' | 'breath' | 'ground';
+  origin: THREE.Vector3;
+  target: THREE.Vector3;
+  damage: number;
+  heavy: boolean;
+}
+
+export type BossCombatState =
+  | 'Idle'
+  | 'Detecting'
+  | 'Approaching'
+  | 'Telegraphing'
+  | 'Attacking'
+  | 'Recovering'
+  | 'Repositioning'
+  | 'Staggered'
+  | 'Phase transition'
+  | 'Defeated';
+
+export type CompanionState = 'Following' | 'Exploring' | 'Alert' | 'Attacking' | 'Recovering' | 'Returning';
 
 export class Creature {
   readonly model = new THREE.Group();
@@ -30,19 +54,38 @@ export class Creature {
   readonly displayName: string;
   readonly maxHealth: number;
   bossPhase = 1;
+  combatState: BossCombatState = 'Idle';
   visualAnimationStatus = 'Procedural fallback active';
+  companionState: CompanionState = 'Following';
+  defeatReady = false;
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly origin: THREE.Vector3;
   private readonly groundOffset: number;
+  private readonly colliderHalfHeight: number;
+  private readonly colliderRadius: number;
   private readonly bossConfig: CreatureBossConfig | null;
   private visualRig!: CreatureRig;
   private damagePending = false;
   private damageAnimationRemaining = 0;
   private disposed = false;
   private attackWindup = 0;
+  private attackWindupDuration = 0;
   private attackAnimationRemaining = 0;
+  private phaseTransitionRemaining = 0;
   private attackSpecial = false;
+  private attackLungeRemaining = 0;
+  private readonly attackLungeDirection = new THREE.Vector3();
+  private attackImpactRemaining = 0;
+  private pendingAttackTarget: 'player' | 'companion' | null = null;
+  private pendingAttackStyle: DragonBossStyle | undefined;
+  private pendingAttackHeavy = false;
+  private companionAttackPending = false;
+  private pendingAttackDamage = 0;
+  private pendingAttackDirection = new THREE.Vector3();
+  private deathSequenceRemaining = 0;
   private elapsed = 0;
+  private bossAttackSequence = 0;
+  private activeAttackVariant = 0;
   private knockbackRemaining = 0;
   private readonly knockbackDirection = new THREE.Vector3();
   private readonly healthBar: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
@@ -67,9 +110,9 @@ export class Creature {
     this.health = this.maxHealth;
     this.mood = kind === 'wolf' ? 'hostile' : kind === 'deer' ? 'passive' : 'territorial';
     const size = boss?.size ?? 1;
-    const halfHeight = (kind === 'bear' ? 0.42 : 0.26) * size;
-    const radius = (kind === 'bear' ? 0.42 : 0.38) * size;
-    this.groundOffset = halfHeight + radius;
+    this.colliderHalfHeight = (kind === 'bear' ? 0.42 : 0.26) * size;
+    this.colliderRadius = (kind === 'bear' ? 0.42 : 0.38) * size;
+    this.groundOffset = this.colliderHalfHeight + this.colliderRadius;
     this.body = physics.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
         position.x,
@@ -77,8 +120,12 @@ export class Creature {
         position.z,
       ),
     );
+    this.body.userData = {
+      kind: boss ? 'boss' : 'creature',
+      label: boss?.name ?? assetConfig?.label ?? `${kind} creature`,
+    };
     this.collider = physics.createCollider(
-      RAPIER.ColliderDesc.capsule(halfHeight, radius).setFriction(0),
+      RAPIER.ColliderDesc.capsule(this.colliderHalfHeight, this.colliderRadius).setFriction(0),
       this.body,
     );
     this.controller = physics.createCharacterController(0.03);
@@ -117,13 +164,49 @@ export class Creature {
     }
   }
 
-  private get height(): number {
+  get height(): number {
     return this.bossConfig?.modelHeight
       ?? (this.kind === 'bear' ? 1.6 : this.kind === 'deer' ? 1.4 : 1.35) * (this.bossConfig?.size ?? 1);
   }
 
   get groundHeight(): number {
     return this.surfaceHeightAt(this.model.position.x, this.model.position.z) + this.groundOffset;
+  }
+
+  get weaponHitCapsule(): { start: THREE.Vector3; end: THREE.Vector3; radius: number } {
+    const centerY = this.model.position.y + this.groundOffset;
+    return {
+      start: new THREE.Vector3(this.model.position.x, centerY - this.colliderHalfHeight, this.model.position.z),
+      end: new THREE.Vector3(this.model.position.x, centerY + this.colliderHalfHeight, this.model.position.z),
+      radius: this.colliderRadius,
+    };
+  }
+
+  get weaponHitCapsules(): Array<{ start: THREE.Vector3; end: THREE.Vector3; radius: number }> {
+    if (this.bossConfig?.style !== 'eastern') return [this.weaponHitCapsule];
+
+    this.model.updateWorldMatrix(true, true);
+    const hitCapsules: Array<{ start: THREE.Vector3; end: THREE.Vector3; radius: number }> = [];
+    const addBoneChain = (names: readonly string[], radius: number): void => {
+      const points = names
+        .map((name) => this.visualRig.model.getObjectByName(name))
+        .filter((bone): bone is THREE.Bone => bone instanceof THREE.Bone)
+        .map((bone) => bone.getWorldPosition(new THREE.Vector3()));
+      for (let index = 1; index < points.length; index++) {
+        hitCapsules.push({ start: points[index - 1], end: points[index], radius });
+      }
+    };
+
+    addBoneChain(['Hips', 'Spine1', 'Spine2', 'Spine3', 'Spine4', 'Spine5', 'Chest'], 0.62);
+    addBoneChain(['Chest', 'Neck1', 'Neck2', 'Neck3', 'Neck4', 'Head'], 0.48);
+    addBoneChain(['Hips', 'Tail1', 'Tail2', 'Tail3', 'Tail4', 'Tail5', 'Tail6', 'Tail7'], 0.34);
+    const head = this.visualRig.model.getObjectByName('Head');
+    if (head instanceof THREE.Bone) {
+      const position = head.getWorldPosition(new THREE.Vector3());
+      hitCapsules.push({ start: position, end: position.clone(), radius: 0.62 });
+    }
+
+    return hitCapsules.length ? hitCapsules : [this.weaponHitCapsule];
   }
 
   groundHeightAt(x: number, z: number): number {
@@ -165,10 +248,36 @@ export class Creature {
   update(
     delta: number,
     playerPosition: THREE.Vector3,
-    callbacks: { damagePlayer: (damage: number) => void },
+    callbacks: {
+      damagePlayer: (
+        damage: number,
+        style?: DragonBossStyle,
+        sourcePosition?: THREE.Vector3,
+        heavy?: boolean,
+      ) => void;
+      damageCompanion?: (damage: number) => void;
+      companionPosition?: THREE.Vector3 | null;
+      companionTarget?: THREE.Vector3 | null;
+      companionFollowPosition?: THREE.Vector3 | null;
+      companionAttack?: () => void;
+      bossAttack?: (attack: DragonAttack) => void;
+    },
   ): void {
     if (this.mood === 'dead') {
+      this.combatState = this.bossConfig ? 'Defeated' : this.combatState;
+      this.deathSequenceRemaining = Math.max(0, this.deathSequenceRemaining - delta);
       this.visualRig.update(delta, 0, false, false, this.damagePending, true, false);
+      const fall = this.bossConfig
+        ? 1 - this.deathSequenceRemaining / 1.25
+        : 0;
+      this.visualRig.model.rotation.x = THREE.MathUtils.damp(
+        this.visualRig.model.rotation.x,
+        Math.sin(Math.min(1, fall) * Math.PI * 0.5) * 0.62,
+        5,
+        delta,
+      );
+      this.visualRig.model.position.y = -Math.min(1, fall) * 0.28;
+      this.defeatReady = this.deathSequenceRemaining === 0;
       this.damagePending = false;
       return;
     }
@@ -179,22 +288,126 @@ export class Creature {
     const takingDamage = this.damagePending || this.damageAnimationRemaining > 0;
     this.damageAnimationRemaining = Math.max(0, this.damageAnimationRemaining - delta);
     this.attackAnimationRemaining = Math.max(0, this.attackAnimationRemaining - delta);
+    this.phaseTransitionRemaining = Math.max(0, this.phaseTransitionRemaining - delta);
     this.attackCooldown = Math.max(0, this.attackCooldown - delta);
+    if (this.attackImpactRemaining > 0) {
+      this.attackImpactRemaining = Math.max(0, this.attackImpactRemaining - delta);
+      if (this.attackImpactRemaining === 0) {
+        if (this.companionAttackPending) {
+          const targetPosition = callbacks.companionTarget;
+          if (targetPosition) {
+            const toTarget = targetPosition.clone().sub(current).setY(0);
+            const facing = new THREE.Vector3(Math.sin(this.model.rotation.y), 0, Math.cos(this.model.rotation.y));
+            if (toTarget.length() <= 2 && facing.dot(toTarget.normalize()) >= 0.2) {
+              callbacks.companionAttack?.();
+            }
+          }
+          this.companionAttackPending = false;
+        } else if (this.pendingAttackTarget) {
+          const attackRange = this.bossConfig
+            ? this.bossConfig.style === 'hydra' ? 5 : this.bossConfig.style === 'eastern' ? 4.6 : 4
+            : this.kind === 'bear' ? 2.5 : 1.8;
+          if (this.pendingAttackTarget === 'companion') {
+            const companionPosition = callbacks.companionPosition;
+            if (companionPosition) {
+              const toCompanion = companionPosition.clone().sub(current).setY(0);
+              const facing = new THREE.Vector3(Math.sin(this.model.rotation.y), 0, Math.cos(this.model.rotation.y));
+              if (toCompanion.length() <= attackRange && facing.dot(toCompanion.normalize()) >= 0.2) {
+                callbacks.damageCompanion?.(this.pendingAttackDamage);
+                this.attackLungeRemaining = 0.2;
+                this.attackLungeDirection.copy(this.pendingAttackDirection);
+              }
+            }
+          } else {
+            const toPlayer = playerPosition.clone().sub(current).setY(0);
+            const facing = new THREE.Vector3(Math.sin(this.model.rotation.y), 0, Math.cos(this.model.rotation.y));
+            if (toPlayer.length() <= attackRange && facing.dot(toPlayer.normalize()) >= 0.2) {
+              callbacks.damagePlayer(
+                this.pendingAttackDamage,
+                this.pendingAttackStyle,
+                current,
+                this.pendingAttackHeavy,
+              );
+              this.attackLungeRemaining = 0.2;
+              this.attackLungeDirection.copy(this.pendingAttackDirection);
+            }
+          }
+          this.pendingAttackTarget = null;
+          this.pendingAttackStyle = undefined;
+          this.pendingAttackHeavy = false;
+        }
+      }
+    }
     if (this.attackWindup > 0) {
       this.attackWindup = Math.max(0, this.attackWindup - delta);
       if (this.attackTelegraph) {
-        const pulse = 0.9 + Math.sin((0.62 - this.attackWindup) * 20) * 0.08;
+        const progress = 1 - this.attackWindup / this.attackWindupDuration;
+        const pulse = 0.82 + Math.sin(progress * Math.PI * 12) * 0.12 + progress * 0.14;
         this.attackTelegraph.scale.setScalar(pulse);
         this.attackTelegraph.visible = true;
       }
       if (this.attackWindup === 0) {
-        const hitRange = this.bossConfig?.range ?? (this.kind === 'bear' ? 2.5 : 1.8);
-        if (distance <= hitRange) {
-          const baseDamage = this.bossConfig?.damage ?? (this.kind === 'bear' ? 19 : 9);
-          callbacks.damagePlayer(this.bossPhase === 2 ? Math.round(baseDamage * 1.4) : baseDamage);
-          this.attackCooldown = this.kind === 'bear' ? 1.9 : 1.35;
+        const toPlayer = playerPosition.clone().sub(current).setY(0);
+        const facing = new THREE.Vector3(Math.sin(this.model.rotation.y), 0, Math.cos(this.model.rotation.y));
+        const facingPlayer = toPlayer.lengthSq() > 0.001 && facing.dot(toPlayer.normalize()) >= 0.35;
+        const style = this.bossConfig?.style;
+        const closeRange = style === 'hydra' ? 5 : style === 'eastern' ? 4.6 : 4;
+        const hitRange = style ? closeRange : this.bossConfig?.range ?? (this.kind === 'bear' ? 2.5 : 1.8);
+        const attackTypes: Record<DragonBossStyle, DragonAttack['type'][]> = {
+          eastern: ['projectile', 'breath', 'ground'],
+          hydra: ['breath', 'ground', 'projectile'],
+          ice: ['projectile', 'ground', 'breath'],
+          fire: ['projectile', 'breath', 'ground'],
+        };
+        this.activeAttackVariant = style ? this.bossAttackSequence++ : 0;
+        const rangedType = style
+          ? attackTypes[style][this.activeAttackVariant % attackTypes[style].length]
+          : null;
+        const rangedAttack = style && distance > closeRange && rangedType !== null;
+        if (rangedAttack) {
+          const direction = playerPosition.clone().sub(current).setY(0).normalize();
+          const origin = current.clone().add(new THREE.Vector3(0, this.height * 0.62, 0))
+            .addScaledVector(direction, Math.min(1.6, this.height * 0.2));
+          callbacks.bossAttack?.({
+            style,
+            type: rangedType,
+            origin,
+            target: playerPosition.clone().add(new THREE.Vector3(0, 0.9, 0)),
+            damage: this.bossConfig!.damage * (this.bossPhase === 2 ? 1.35 : 1),
+            heavy: this.bossPhase === 2,
+          });
+          this.attackAnimationRemaining = 1.25;
+          this.attackSpecial = true;
+          this.attackCooldown = this.bossPhase === 2 ? 1.45 : 2.2;
         } else {
-          this.attackCooldown = 0.35;
+          const companionPosition = callbacks.companionPosition;
+          const companionDistance = companionPosition?.distanceTo(current) ?? Number.POSITIVE_INFINITY;
+          const toCompanion = companionPosition?.clone().sub(current).setY(0);
+          const facingCompanion = Boolean(
+            toCompanion
+            && toCompanion.lengthSq() > 0.001
+            && facing.dot(toCompanion.normalize()) >= 0.35
+            && companionDistance <= hitRange,
+          );
+          const hitsPlayer = distance <= hitRange && facingPlayer;
+          if (hitsPlayer || facingCompanion) {
+            const baseDamage = this.bossConfig?.damage ?? (this.kind === 'bear' ? 19 : 9);
+            const damage = this.bossPhase === 2 ? Math.round(baseDamage * 1.4) : baseDamage;
+            const targetsCompanion = facingCompanion && (!hitsPlayer || companionDistance < distance);
+            this.pendingAttackTarget = targetsCompanion ? 'companion' : 'player';
+            this.pendingAttackStyle = style;
+            this.pendingAttackDamage = damage;
+            this.pendingAttackHeavy = this.bossConfig
+              ? this.bossPhase === 2
+              : this.kind === 'bear';
+            this.pendingAttackDirection.copy(targetsCompanion && toCompanion ? toCompanion : toPlayer).normalize();
+            this.attackImpactRemaining = this.bossConfig ? 0.28 : this.kind === 'bear' ? 0.34 : 0.24;
+            this.attackAnimationRemaining = this.bossConfig ? 1.25 : this.kind === 'bear' ? 0.86 : 0.68;
+            this.attackSpecial = this.bossPhase === 2;
+            this.attackCooldown = this.bossConfig ? (this.bossPhase === 2 ? 1.35 : 2.05) : this.kind === 'bear' ? 1.9 : 1.35;
+          } else {
+            this.attackCooldown = 0.35;
+          }
         }
         if (this.attackTelegraph) this.attackTelegraph.visible = false;
       }
@@ -204,17 +417,57 @@ export class Creature {
     let attackStarted = false;
     let specialAttack = false;
     if (this.mood === 'tamed') {
-      if (distance > 3.2) {
-        target = playerPosition;
-        speed = 4;
+      if (callbacks.companionTarget) {
+        const targetDistance = current.distanceTo(callbacks.companionTarget);
+        if (targetDistance > 1.65) {
+          target = callbacks.companionTarget;
+          speed = 4.5;
+        } else {
+          target = callbacks.companionTarget;
+          if (this.attackCooldown === 0 && this.attackWindup === 0) {
+            this.attackAnimationRemaining = 0.72;
+            this.attackSpecial = true;
+            this.attackImpactRemaining = 0.24;
+            this.companionAttackPending = true;
+            this.attackCooldown = 1.25;
+          }
+        }
+      } else if (callbacks.companionFollowPosition) {
+        const followDistance = current.distanceTo(callbacks.companionFollowPosition);
+        if (followDistance > 1.25) {
+          target = callbacks.companionFollowPosition;
+          speed = followDistance > 8
+            ? 7
+            : followDistance > 4
+              ? 5
+              : 3;
+        }
       }
-    } else if (this.bossConfig) {
-      if (distance < 28) {
-        if (distance > this.bossConfig.range) {
+    } else if (this.bossConfig && this.phaseTransitionRemaining === 0 && this.damageAnimationRemaining === 0) {
+      if (distance < 42) {
+        if (this.attackWindup > 0) {
           target = playerPosition;
-          speed = this.bossPhase === 2 ? 5.6 : 4.1;
+        } else if (
+          this.bossConfig.style === 'eastern'
+          && distance <= this.bossConfig.range
+          && this.attackCooldown > 0
+        ) {
+          const orbit = this.elapsed * (this.bossPhase === 2 ? 1.1 : 0.72);
+          target = new THREE.Vector3(
+            playerPosition.x + Math.cos(orbit) * 6.2,
+            current.y,
+            playerPosition.z + Math.sin(orbit) * 6.2,
+          );
+          speed = this.bossPhase === 2 ? 5.2 : 4.4;
+        } else if (this.bossConfig.style === 'ice' && distance < 7.5) {
+          target = current.clone().sub(playerPosition).setY(0).normalize().add(current);
+          speed = 3.8;
+        } else if (distance > this.bossConfig.range) {
+          target = playerPosition;
+          speed = this.bossPhase === 2 ? 6.2 : this.bossConfig.style === 'hydra' ? 3.1 : 4.4;
         } else if (this.attackCooldown === 0 && this.attackWindup === 0) {
-          this.attackWindup = this.bossPhase === 2 ? 0.48 : 0.72;
+          this.attackWindupDuration = this.bossPhase === 2 ? 0.82 : 1.12;
+          this.attackWindup = this.attackWindupDuration;
           attackStarted = true;
           specialAttack = this.bossPhase === 2;
           if (this.attackTelegraph) this.attackTelegraph.visible = true;
@@ -252,8 +505,8 @@ export class Creature {
       target = this.origin;
       speed = 1.5;
     }
-    if (attackStarted) {
-      this.attackAnimationRemaining = this.bossConfig ? 0.82 : this.kind === 'bear' ? 0.86 : 0.68;
+    if (attackStarted && !this.bossConfig) {
+      this.attackAnimationRemaining = this.kind === 'bear' ? 0.86 : 0.68;
       this.attackSpecial = specialAttack;
     }
 
@@ -264,8 +517,8 @@ export class Creature {
       const direction = target.clone().sub(current).setY(0);
       if (direction.lengthSq() > 0.01) {
         direction.normalize();
-        dx = direction.x * speed * delta;
-        dz = direction.z * speed * delta;
+        dx = this.attackWindup > 0 && this.bossConfig ? 0 : direction.x * speed * delta;
+        dz = this.attackWindup > 0 && this.bossConfig ? 0 : direction.z * speed * delta;
         movementSpeed = speed;
         const desiredYaw = Math.atan2(direction.x, direction.z);
         const yawDelta = Math.atan2(
@@ -274,6 +527,12 @@ export class Creature {
         );
         this.model.rotation.y += yawDelta * (1 - Math.exp(-10 * delta));
       }
+    }
+    if (this.attackLungeRemaining > 0) {
+      const strength = this.attackLungeRemaining / 0.2;
+      dx += this.attackLungeDirection.x * 2.4 * strength * delta;
+      dz += this.attackLungeDirection.z * 2.4 * strength * delta;
+      this.attackLungeRemaining = Math.max(0, this.attackLungeRemaining - delta);
     }
     if (this.knockbackRemaining > 0) {
       const strength = this.knockbackRemaining / 0.18;
@@ -292,8 +551,19 @@ export class Creature {
       z: nextZ,
     });
     this.model.position.set(nextX, Math.max(groundHeight, position.y + movement.y - this.groundOffset), nextZ);
-    const hoverHeight = this.bossConfig?.hoverHeight ?? 0;
-    this.visualRig.model.position.y = hoverHeight + Math.sin(this.elapsed * 2.2) * (hoverHeight > 0 ? 0.08 : 0);
+    const flightCycle = this.elapsed % 13;
+    const flightPhase = flightCycle > 9 && this.bossConfig?.style !== 'hydra';
+    const flying = Boolean(
+      this.bossConfig?.style
+      && this.bossConfig.style !== 'hydra'
+      && flightPhase
+      && movementSpeed > 0
+      && this.attackAnimationRemaining === 0,
+    );
+    if (flying) movementSpeed = Math.max(movementSpeed, 5);
+    const hoverHeight = flying ? 2.25 : this.bossConfig?.hoverHeight ?? 0;
+    this.visualRig.model.position.y = hoverHeight
+      + Math.sin(this.elapsed * (flying ? 4 : 2.2)) * (hoverHeight > 0 ? 0.12 : 0);
     this.visualRig.update(
       delta,
       movementSpeed > 0 ? 1 : 0,
@@ -302,7 +572,13 @@ export class Creature {
       takingDamage,
       false,
       this.attackSpecial && this.attackAnimationRemaining > 0,
+      Boolean(this.bossConfig && (this.attackWindup > 0 || this.phaseTransitionRemaining > 0)),
+      this.activeAttackVariant,
+      flying,
     );
+    if (this.bossConfig) {
+      this.combatState = this.getBossCombatState(distance, movementSpeed);
+    }
     if (this.attackAnimationRemaining === 0) this.attackSpecial = false;
     this.damagePending = false;
     this.healthBarTrack.quaternion.copy(this.model.quaternion).invert();
@@ -312,9 +588,18 @@ export class Creature {
   }
 
   takeDamage(amount: number, knockbackDirection?: THREE.Vector3): void {
-    if (this.mood === 'dead' || this.mood === 'tamed') return;
+    if (this.mood === 'dead') return;
     this.health = Math.max(0, this.health - amount);
-    if (this.bossConfig) this.bossPhase = this.health <= this.maxHealth * 0.5 ? 2 : 1;
+    if (this.bossConfig && this.attackWindup > 0) {
+      this.attackWindup = 0;
+      this.attackCooldown = Math.max(this.attackCooldown, 0.45);
+      if (this.attackTelegraph) this.attackTelegraph.visible = false;
+    }
+    if (this.bossConfig && this.bossPhase === 1 && this.health <= this.maxHealth * 0.5) {
+      this.bossPhase = 2;
+      this.phaseTransitionRemaining = 1.1;
+      this.attackCooldown = Math.max(this.attackCooldown, this.phaseTransitionRemaining);
+    }
     this.damagePending = true;
     this.damageAnimationRemaining = 0.38;
     if (knockbackDirection && knockbackDirection.lengthSq() > 0) {
@@ -323,6 +608,14 @@ export class Creature {
     }
     if (this.health === 0) {
       this.mood = 'dead';
+      this.combatState = this.bossConfig ? 'Defeated' : this.combatState;
+      this.phaseTransitionRemaining = 0;
+      this.attackImpactRemaining = 0;
+      this.pendingAttackTarget = null;
+      this.pendingAttackStyle = undefined;
+      this.companionAttackPending = false;
+      this.deathSequenceRemaining = this.bossConfig ? 1.25 : 0;
+      this.defeatReady = this.deathSequenceRemaining === 0;
       this.collider.setEnabled(false);
       this.healthBarTrack.visible = false;
       this.healthBar.visible = false;
@@ -330,9 +623,49 @@ export class Creature {
     }
   }
 
+  private getBossCombatState(distance: number, movementSpeed: number): BossCombatState {
+    if (this.mood === 'dead') return 'Defeated';
+    if (this.phaseTransitionRemaining > 0) return 'Phase transition';
+    if (this.damageAnimationRemaining > 0) return 'Staggered';
+    if (this.attackWindup > 0) return 'Telegraphing';
+    if (this.attackAnimationRemaining > 0) return 'Attacking';
+    if (this.attackCooldown > 0) return 'Recovering';
+    if (distance >= 42) return 'Idle';
+    if (distance > (this.bossConfig?.range ?? 1.8)) return 'Approaching';
+    if (this.bossConfig?.style === 'eastern' && movementSpeed > 0) return 'Repositioning';
+    return 'Detecting';
+  }
+
   tame(): void {
     this.mood = 'tamed';
     this.health = Math.max(this.health, 1);
+  }
+
+  reviveCompanion(position: THREE.Vector3): void {
+    if (this.mood !== 'dead' || this.kind !== 'wolf') return;
+    this.mood = 'tamed';
+    this.health = Math.max(1, Math.ceil(this.maxHealth * 0.45));
+    this.deathSequenceRemaining = 0;
+    this.defeatReady = false;
+    this.collider.setEnabled(true);
+    this.body.setTranslation({
+      x: position.x,
+      y: this.groundHeightAt(position.x, position.z),
+      z: position.z,
+    }, true);
+    this.model.position.set(position.x, this.surfaceHeightAt(position.x, position.z), position.z);
+    this.visualRig.model.position.set(0, 0, 0);
+  }
+
+  teleportCompanion(position: THREE.Vector3): void {
+    if (this.kind !== 'wolf' || this.mood !== 'tamed') return;
+    const ground = this.surfaceHeightAt(position.x, position.z);
+    this.body.setTranslation({
+      x: position.x,
+      y: ground + this.groundOffset,
+      z: position.z,
+    }, true);
+    this.model.position.set(position.x, ground, position.z);
   }
 
   dispose(): void {

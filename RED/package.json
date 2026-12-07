@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
+    "build:knight": "node scripts/build-nordic-knight.mjs",
+    "build:knight:v2": "node scripts/build-nordic-knight-v2.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0"
   },

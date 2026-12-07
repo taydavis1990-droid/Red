@@ -12,6 +12,9 @@ export interface CreatureRig {
     takingDamage: boolean,
     dead: boolean,
     special: boolean,
+    telegraph?: boolean,
+    attackVariant?: number,
+    flying?: boolean,
   ): void;
   dispose?(): void;
 }

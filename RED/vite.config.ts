@@ -5,6 +5,12 @@ export default defineConfig({
   build: {
     target: 'es2022',
     rollupOptions: {
+      input: {
+        main: 'index.html',
+        knightPreview: 'knight-preview.html',
+        assetPreview: 'asset-preview.html',
+        animationPreview: 'animation-preview.html',
+      },
       output: {
         manualChunks(id) {
           if (id.includes('/node_modules/three/examples/jsm/')) return 'three-addons';

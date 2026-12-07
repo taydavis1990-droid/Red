@@ -1,10 +1,29 @@
 import * as THREE from 'three';
 import type { AssetManager, LoadedModel } from '../core/AssetManager';
 import type { CharacterRig } from './CharacterRig';
+import type { DodgeAnimationState, DodgeDirection } from '../player/DodgeConfig';
 
-export type ActorAnimationState = 'idle' | 'walk' | 'run' | 'attack' | 'hit' | 'death' | 'block' | 'jump';
+export type ActorAnimationState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sprint'
+  | 'attack'
+  | 'heavyAttack'
+  | 'hit'
+  | 'death'
+  | 'block'
+  | 'jump'
+  | DodgeAnimationState;
 
 export type ActorAnimationMap = Partial<Record<ActorAnimationState, string | readonly string[]>>;
+
+export interface AttackAnimationTiming {
+  duration: number;
+  hitStart: number;
+  hitEnd: number;
+  damageMultiplier: number;
+}
 
 export interface RiggedActorReview {
   name: string;
@@ -24,9 +43,20 @@ export interface RiggedActorReview {
 export interface RiggedCharacterAssetConfig {
   path: string;
   targetHeight: number;
+  proceduralFallback?: boolean;
+  walkSpeed?: number;
+  runSpeed?: number;
+  walkWhenMoving?: boolean;
+  animationLibraryPath?: string;
+  fallbackAnimations?: ActorAnimationMap;
+  attackTimings?: Partial<Record<'light' | 'heavy', readonly AttackAnimationTiming[]>>;
+  hitReactionDuration?: number;
+  attackBoneNames?: readonly string[];
   groundOffset?: number;
   rotationY?: number;
   animations: ActorAnimationMap;
+  rootBoneName?: string;
+  inPlaceRootMotionClips?: readonly string[];
   weaponSocketName?: string;
   review: RiggedActorReview;
 }
@@ -54,13 +84,16 @@ export function validateRiggedActorReview(review: RiggedActorReview): string[] {
     failures.push('The model must be non-empty and no larger than 20 MiB.');
   }
   if (review.faceCount <= 0 || review.faceCount > 80_000) failures.push('The model must contain 1-80,000 faces.');
-  if (review.maxTextureSize <= 0 || review.maxTextureSize > 2048) {
-    failures.push('Textures must be no larger than 2048 pixels per side.');
+  if (review.maxTextureSize <= 0 || review.maxTextureSize > 4096) {
+    failures.push('Textures must be no larger than 4096 pixels per side.');
   }
   if (review.externalResourceCount < 0 || review.externalResourceCount > 8) {
     failures.push('The model may reference no more than eight external resources.');
   }
   if (review.skeletonBoneCount < 12) failures.push('A usable character skeleton must contain at least 12 bones.');
+  if (new Set(review.animationClips).size !== review.animationClips.length) {
+    failures.push('The reviewed animation clip list contains duplicate names.');
+  }
   return failures;
 }
 
@@ -69,15 +102,27 @@ export class GLTFCharacterRig implements CharacterRig {
   private readonly mixer: THREE.AnimationMixer;
   private readonly actions = new Map<string, THREE.AnimationAction>();
   private readonly animationByName: Map<string, THREE.AnimationClip>;
+  private readonly bones = new Map<string, THREE.Bone>();
+  private readonly attackActions = new Map<'attack' | 'heavyAttack' | 'block', THREE.AnimationAction[]>();
+  private readonly reactionPivot = new THREE.Group();
   private activeAction: THREE.AnimationAction | null = null;
+  private activeAttackAction: THREE.AnimationAction | null = null;
+  private activeOverlayState: 'attack' | 'heavyAttack' | 'block' | null = null;
   private activeTransient: ActorAnimationState | null = null;
   private locomotionState: ActorAnimationState = 'idle';
+  private previousSprinting = false;
+  private sprintTransitionRemaining = 0;
+  private hitClipTimeScale = 1;
+  private attackPlaybackSpeed = 1;
+  private recoilPitch = 0;
+  private recoilRoll = 0;
   private disposed = false;
 
   constructor(
     private readonly loaded: LoadedModel,
     private readonly config: RiggedCharacterAssetConfig,
     private readonly assets: AssetManager,
+    additionalClips: readonly THREE.AnimationClip[] = [],
   ) {
     const validationFailures = validateRiggedActorReview(config.review);
     if (validationFailures.length) throw new Error(validationFailures.join(' '));
@@ -88,7 +133,10 @@ export class GLTFCharacterRig implements CharacterRig {
     let maxTextureSize = 0;
     let hasSkinnedMesh = false;
     loaded.scene.traverse((object) => {
+      if (object instanceof THREE.Bone) this.bones.set(object.name, object);
       if (!(object instanceof THREE.Mesh)) return;
+      object.castShadow = true;
+      object.receiveShadow = true;
       if (object instanceof THREE.SkinnedMesh) {
         hasSkinnedMesh = true;
         object.skeleton.bones.forEach((bone) => bones.add(bone));
@@ -115,7 +163,7 @@ export class GLTFCharacterRig implements CharacterRig {
     if (faceCount > 80_000 || Math.abs(faceCount - config.review.faceCount) > Math.max(12, faceCount * 0.1)) {
       throw new Error(`The loaded model face count (${faceCount}) does not match the reviewed budget.`);
     }
-    if (maxTextureSize > 2048 || maxTextureSize > config.review.maxTextureSize) {
+    if (maxTextureSize > 4096 || maxTextureSize > config.review.maxTextureSize) {
       throw new Error(`The loaded texture size (${maxTextureSize}px) exceeds the reviewed budget.`);
     }
 
@@ -129,9 +177,87 @@ export class GLTFCharacterRig implements CharacterRig {
     const scale = config.targetHeight / sourceHeight;
     this.model.scale.setScalar(scale);
     loaded.scene.position.y = (config.groundOffset ?? 0) / scale - bounds.min.y;
-    this.model.add(loaded.scene);
+    this.model.add(this.reactionPivot);
+    this.reactionPivot.add(loaded.scene);
     this.mixer = new THREE.AnimationMixer(loaded.scene);
-    this.animationByName = new Map(loaded.animations.map((clip) => [clip.name, clip]));
+    const inPlaceRootMotionClips = new Set(config.inPlaceRootMotionClips ?? []);
+    const rootBoneNames = new Set([...bones].map((bone) => bone.name));
+    if (inPlaceRootMotionClips.size
+      && (!config.rootBoneName || !rootBoneNames.has(config.rootBoneName))) {
+      throw new Error(`The in-place root bone "${config.rootBoneName ?? ''}" is missing from the imported skeleton.`);
+    }
+    const actualClipNames = loaded.animations.map((clip) => clip.name).sort();
+    const reviewedClipNames = [...config.review.animationClips].sort();
+    if (actualClipNames.length !== reviewedClipNames.length
+      || actualClipNames.some((name, index) => name !== reviewedClipNames[index])) {
+      throw new Error('The loaded animation clips do not match the reviewed asset inventory.');
+    }
+    const missingRootMotionClips = [...inPlaceRootMotionClips]
+      .filter((name) => !actualClipNames.includes(name));
+    if (missingRootMotionClips.length) {
+      throw new Error(`Root-motion correction references missing clips: ${missingRootMotionClips.join(', ')}.`);
+    }
+    this.animationByName = new Map<string, THREE.AnimationClip>();
+    for (const clip of [...loaded.animations, ...additionalClips]) {
+      if (this.animationByName.has(clip.name)) {
+        throw new Error(`Duplicate character animation clip name "${clip.name}".`);
+      }
+      let preparedClip = clip;
+      if (config.rootBoneName && inPlaceRootMotionClips.has(clip.name)) {
+        const rootTranslationTrack = `${config.rootBoneName}.position`;
+        const tracks = clip.tracks.filter((track) => track.name !== rootTranslationTrack);
+        if (tracks.length === clip.tracks.length) {
+          throw new Error(`The "${clip.name}" root translation track "${rootTranslationTrack}" was not found.`);
+        }
+        preparedClip = new THREE.AnimationClip(clip.name, clip.duration, tracks, clip.blendMode);
+      }
+      this.animationByName.set(clip.name, preparedClip);
+    }
+    const configuredClipNames = Object.values(config.animations)
+      .flatMap((mapping) => mapping === undefined ? [] : typeof mapping === 'string' ? [mapping] : [...mapping]);
+    const missingClips = configuredClipNames.filter((name) => !this.animationByName.has(name));
+    if (missingClips.length) {
+      throw new Error(`Configured character animations are missing from the GLB: ${missingClips.join(', ')}.`);
+    }
+    if (config.attackBoneNames?.length) {
+      const missingBones = config.attackBoneNames.filter((name) => !this.bones.has(name));
+      if (missingBones.length) {
+        throw new Error(`Configured upper-body animation bones are missing from the GLB: ${missingBones.join(', ')}.`);
+      }
+      const attackBoneNames = new Set(config.attackBoneNames);
+      for (const state of ['attack', 'heavyAttack', 'block'] as const) {
+        const mapping = config.animations[state];
+        const names = mapping === undefined ? [] : typeof mapping === 'string' ? [mapping] : [...mapping];
+        const actions = names.map((name) => {
+          const sourceClip = this.animationByName.get(name);
+          if (!sourceClip) throw new Error(`The "${state}" animation "${name}" is missing.`);
+          const tracks = sourceClip.tracks
+            .filter((track) => {
+              const separator = track.name.indexOf('.');
+              return separator !== -1
+                && attackBoneNames.has(track.name.slice(0, separator))
+                && track.name.endsWith('.quaternion');
+            })
+            .map((track) => track.clone());
+          if (!tracks.length) {
+            throw new Error(`The "${sourceClip.name}" clip has no rotation tracks for the configured upper-body bones.`);
+          }
+          const clip = new THREE.AnimationClip(
+            `${sourceClip.name}-UpperBody`,
+            sourceClip.duration,
+            tracks,
+            THREE.AdditiveAnimationBlendMode,
+          );
+          THREE.AnimationUtils.makeClipAdditive(clip, 0, sourceClip);
+          return this.mixer.clipAction(clip);
+        });
+        if (actions.length) this.attackActions.set(state, actions);
+      }
+    }
+  }
+
+  get supportsWeaponSweep(): boolean {
+    return (this.attackActions.get('attack')?.length ?? 0) > 0;
   }
 
   update(
@@ -144,6 +270,10 @@ export class GLTFCharacterRig implements CharacterRig {
     blocking: boolean,
     jumping: boolean,
     attackSequence = 0,
+    _casting = false,
+    dodging = false,
+    heavyAttacking = false,
+    dodgeDirection: DodgeDirection | null = null,
   ): void {
     if (this.disposed) return;
     if (this.activeTransient === 'death' && !dead) {
@@ -151,21 +281,85 @@ export class GLTFCharacterRig implements CharacterRig {
       this.activeTransient = null;
       this.activeAction = null;
     }
-    this.locomotionState = blocking
-      ? 'block'
-      : movement > 0.01
-        ? sprinting ? 'run' : 'walk'
-        : 'idle';
+    if (sprinting && !this.previousSprinting) this.sprintTransitionRemaining = 0.2;
+    if (!sprinting) this.sprintTransitionRemaining = 0;
+    this.previousSprinting = sprinting;
+    this.sprintTransitionRemaining = Math.max(0, this.sprintTransitionRemaining - delta);
+    this.locomotionState = movement > 0.01
+      ? this.config.walkWhenMoving && !sprinting
+        ? 'walk'
+        : sprinting
+          ? this.sprintTransitionRemaining > 0 ? 'run' : 'sprint'
+          : 'run'
+      : 'idle';
 
-    const transient = dead ? 'death' : takingDamage ? 'hit' : attacking ? 'attack' : jumping ? 'jump' : null;
-    if (transient) this.playTransient(transient, attackSequence);
+    const dodgeAnimationState: DodgeAnimationState | null = dodgeDirection === 'forward'
+      ? 'dodgeForward'
+      : dodgeDirection === 'left'
+        ? 'dodgeLeft'
+        : dodgeDirection === 'right'
+          ? 'dodgeRight'
+          : null;
+    const transient = dead
+      ? 'death'
+      : takingDamage
+        ? 'hit'
+        : dodging
+          ? dodgeAnimationState
+          : jumping && !attacking
+            ? 'jump'
+            : null;
+    if (dodging
+      && this.activeTransient
+      && this.activeTransient !== 'death'
+      && this.activeTransient !== dodgeAnimationState) {
+      this.activeAction?.fadeOut(0.08);
+      this.activeAction = null;
+      this.activeTransient = null;
+    }
+    const transientStillRunning = this.activeTransient !== null && this.activeAction?.isRunning();
+    const override = dead || takingDamage || dodging || jumping && !attacking || transientStillRunning;
+    if (transient) {
+      this.stopOverlay(0.08);
+      this.playTransient(transient, attackSequence);
+    }
     else if (this.activeTransient && this.activeTransient !== 'death' && !this.activeAction?.isRunning()) {
       this.activeTransient = null;
       this.activeAction = null;
     }
 
+    if (override) {
+      this.stopOverlay(0.08);
+    } else if (blocking) {
+      this.playOverlay('block', 0);
+    } else if (attacking) {
+      this.playOverlay(heavyAttacking ? 'heavyAttack' : 'attack', attackSequence);
+    } else if (this.activeOverlayState === 'block') {
+      this.stopOverlay(0.1);
+    }
+    if (this.activeAttackAction
+      && this.activeOverlayState !== 'block'
+      && !this.activeAttackAction.isRunning()) this.stopOverlay(0.12);
+
     if (!this.activeTransient) this.playLoop(this.locomotionState);
     this.mixer.update(delta);
+    this.reactionPivot.rotation.x = THREE.MathUtils.damp(this.reactionPivot.rotation.x, this.recoilPitch, 12, delta);
+    this.reactionPivot.rotation.z = THREE.MathUtils.damp(this.reactionPivot.rotation.z, this.recoilRoll, 12, delta);
+    this.recoilPitch = THREE.MathUtils.damp(this.recoilPitch, 0, 7, delta);
+    this.recoilRoll = THREE.MathUtils.damp(this.recoilRoll, 0, 7, delta);
+  }
+
+  triggerHitReaction(pitch: number, roll: number, heavy: boolean): void {
+    this.recoilPitch = pitch;
+    this.recoilRoll = roll;
+    this.hitClipTimeScale = heavy ? 1.12 : 1.9;
+  }
+
+  setAttackPlaybackSpeed(speed: number): void {
+    this.attackPlaybackSpeed = THREE.MathUtils.clamp(speed, 0.5, 1.5);
+    if (this.activeAttackAction && this.activeOverlayState !== 'block') {
+      this.activeAttackAction.timeScale = this.attackPlaybackSpeed;
+    }
   }
 
   dispose(): void {
@@ -175,15 +369,43 @@ export class GLTFCharacterRig implements CharacterRig {
     this.mixer.uncacheRoot(this.loaded.scene);
     this.assets.releaseModel(this.loaded.scene);
     this.actions.clear();
+    this.attackActions.clear();
+    this.bones.clear();
     this.model.clear();
+  }
+
+  private playOverlay(state: 'attack' | 'heavyAttack' | 'block', sequence: number): void {
+    const actions = this.attackActions.get(state);
+    const action = actions?.[sequence % (actions.length || 1)];
+    if (!action) return;
+    if (this.activeAttackAction === action && this.activeOverlayState === state) return;
+    const previous = this.activeAttackAction;
+    action.reset();
+    action.timeScale = this.attackPlaybackSpeed;
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+    if (previous && previous !== action) action.crossFadeFrom(previous, 0.08, false).play();
+    else action.fadeIn(0.08).play();
+    this.activeAttackAction = action;
+    this.activeOverlayState = state;
+  }
+
+  private stopOverlay(duration: number): void {
+    this.activeAttackAction?.fadeOut(duration);
+    this.activeAttackAction = null;
+    this.activeOverlayState = null;
   }
 
   private playTransient(state: ActorAnimationState, sequence: number): void {
     const action = this.resolveAction(state, sequence);
     if (!action) return;
-    if (this.activeAction === action && this.activeTransient === state) return;
+    if (this.activeAction === action
+      && this.activeTransient === state
+      && state !== 'hit'
+      && (state === 'block' || action.isRunning() && action.time < action.getClip().duration - 0.04)) return;
     this.activeAction?.fadeOut(0.12);
     action.reset();
+    action.timeScale = state === 'hit' ? this.hitClipTimeScale : 1;
     action.setLoop(THREE.LoopOnce, 1);
     action.clampWhenFinished = true;
     action.fadeIn(0.12).play();

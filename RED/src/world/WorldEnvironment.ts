@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { flattenArenaSurfaceHeight } from './ArenaSurface';
 import * as RAPIER from '@dimforge/rapier3d-compat';
 import { AssetManager } from '../core/AssetManager';
 import type { GraphicsConfig } from '../core/GraphicsConfig';
 import type { GameLocation } from '../core/types';
 import { AmbientAudio } from './AmbientAudio';
+import { ELDERWATCH_FORT, elderwatchLocalToWorld } from './ElderwatchLayout';
+import { staircaseStep, TOWER_STAIRCASE } from './TowerStaircaseLayout';
 
 interface InstanceSpec {
   position: THREE.Vector3;
@@ -92,7 +95,10 @@ export class WorldEnvironment {
   private readonly geometries = new Set<THREE.BufferGeometry>();
   private readonly materials = new Set<THREE.Material>();
   private readonly textures = new Set<THREE.Texture>();
+  private readonly groundMaterials = new Set<THREE.MeshStandardMaterial>();
   private readonly windUniforms: Array<{ value: number }> = [];
+  private readonly waterTimeUniforms: Array<{ value: number }> = [];
+  private readonly loadedModels: THREE.Object3D[] = [];
   private readonly curvePoints = new Map<THREE.CatmullRomCurve3, THREE.Vector3[]>();
   private readonly riverCurve: THREE.CatmullRomCurve3;
   private readonly paths: PathDefinition[];
@@ -101,14 +107,22 @@ export class WorldEnvironment {
   private terrainTexture!: THREE.DataTexture;
   private cloudTexture!: THREE.DataTexture;
   private particles!: THREE.Points;
+  private smokeParticles: THREE.Points | null = null;
+  private lavaMaterial: THREE.MeshStandardMaterial | null = null;
+  private lavaTerrainMaterial: THREE.MeshStandardMaterial | null = null;
   private sun!: THREE.DirectionalLight;
   private hemisphere!: THREE.HemisphereLight;
   private warmLight: THREE.PointLight | null = null;
+  private readonly brazierLights: THREE.PointLight[] = [];
   private readonly overcastSky = new THREE.Color(0xb9c8d1);
   private readonly clearSky = new THREE.Color(0xffdfb2);
   private readonly overcastHaze = new THREE.Color(0x4c5d68);
   private readonly clearHaze = new THREE.Color(0x75848c);
   private elapsed = 0;
+
+  private get isCinderFloor(): boolean {
+    return this.location === 'floor4';
+  }
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -118,6 +132,23 @@ export class WorldEnvironment {
     private readonly anchors: THREE.Vector3[],
     private readonly location: GameLocation,
   ) {
+    if (location === 'floor4') {
+      this.overcastSky.setHex(0x96796e);
+      this.clearSky.setHex(0xc98d68);
+      this.overcastHaze.setHex(0x493634);
+      this.clearHaze.setHex(0x69483c);
+    } else if (location === 'floor2') {
+      this.overcastSky.setHex(0x89969b);
+      this.clearSky.setHex(0xb7c0c1);
+      this.overcastHaze.setHex(0x41494d);
+      this.clearHaze.setHex(0x596165);
+    } else if (location === 'floor3') {
+      this.overcastSky.setHex(0x91a8b7);
+      this.clearSky.setHex(0xc3d0d5);
+      this.overcastHaze.setHex(0x36434d);
+      this.clearHaze.setHex(0x526778);
+    }
+
     this.riverCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-31, 0, -4),
       new THREE.Vector3(-21, 0, -9),
@@ -156,6 +187,15 @@ export class WorldEnvironment {
         ]),
         width: 2.1,
       },
+      {
+        curve: new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-15, 0, -13),
+          new THREE.Vector3(-12, 0, -17),
+          new THREE.Vector3(-7, 0, -21),
+          new THREE.Vector3(-1, 0, -23),
+        ]),
+        width: 2.4,
+      },
     ];
     this.curvePoints.set(this.riverCurve, this.riverCurve.getPoints(64));
     for (const { curve } of this.paths) this.curvePoints.set(curve, curve.getPoints(64));
@@ -167,22 +207,178 @@ export class WorldEnvironment {
       this.buildRiver();
       this.buildForest();
       this.buildRuin();
+      this.buildNordicArena();
       this.buildCave();
       this.buildAbandonedCamp();
       this.addReturnPortal();
     } else if (location === 'hub') {
       this.buildSanctuary();
-    } else if (location === 'floor2') {
+    } else if (location === 'floor2' || location === 'floor4') {
       this.buildAshenSanctuary();
     } else {
       this.buildDragonThrone();
     }
+    if (location !== 'hub' && location !== 'floor4') this.buildProgressionStaircase();
+    if (location !== 'hub') void this.buildNatureKit();
     this.buildLighting();
     this.buildParticles();
     for (const anchor of this.anchors) anchor.y = this.getSurfaceHeight(anchor.x, anchor.z);
   }
 
   getSurfaceHeight(x: number, z: number): number {
+    const height = this.getUnflattenedSurfaceHeight(x, z);
+    const arenaHeight = this.location === 'floor1' && Math.hypot(x, z + 21) < 16
+      ? flattenArenaSurfaceHeight(x, z, height, this.getUnflattenedSurfaceHeight(0, -21))
+      : height;
+    const stairBase = this.getUnflattenedSurfaceHeight(TOWER_STAIRCASE.startX, TOWER_STAIRCASE.centerZ);
+    const stairStart = TOWER_STAIRCASE.startX - 2;
+    const stairEnd = TOWER_STAIRCASE.startX + TOWER_STAIRCASE.stepCount * TOWER_STAIRCASE.treadDepth;
+    const stairBlend = smoothstep(stairStart, stairStart + 2, x)
+      * (1 - smoothstep(stairEnd, stairEnd + 2, x))
+      * (1 - smoothstep(2.5, 4.5, Math.abs(z - TOWER_STAIRCASE.centerZ)));
+    return THREE.MathUtils.lerp(arenaHeight, stairBase, stairBlend);
+  }
+
+  private buildProgressionStaircase(): void {
+    const { startX, centerZ, stepCount, treadDepth, stepRise, width } = TOWER_STAIRCASE;
+    const baseHeight = this.getSurfaceHeight(startX, centerZ);
+    const endX = startX + stepCount * treadDepth;
+    const stepThickness = 0.24;
+    const stone = this.createArchitectureMaterial(0x5b5c58, 0.96, 0.04);
+    const edgeStone = this.createArchitectureMaterial(0x77736a, 0.91, 0.08);
+    const iron = this.createArchitectureMaterial(0x303437, 0.58, 0.72);
+    const runeStone = this.createArchitectureMaterial(0x343330, 0.9, 0.12);
+    const runeStem = new THREE.BoxGeometry(0.026, 0.15, 0.035);
+    const runeBranch = new THREE.BoxGeometry(0.026, 0.1, 0.035);
+    this.geometries.add(runeStem);
+    this.geometries.add(runeBranch);
+
+    for (const [x, y] of [
+      [startX - 0.85, baseHeight],
+      [endX + 0.85, baseHeight + stepCount * stepRise],
+    ]) {
+      this.addArchitectureMesh(
+        new THREE.BoxGeometry(1.7, stepThickness, width + 0.45),
+        edgeStone,
+        x,
+        y - stepThickness / 2,
+        centerZ,
+      );
+      this.addCollider(x, y - stepThickness / 2, centerZ, 1.7, stepThickness, width + 0.45, 0, 'Tower staircase landing');
+    }
+
+    for (let index = 0; index < stepCount; index++) {
+      const { x, y } = staircaseStep(index, baseHeight);
+      this.addArchitectureMesh(
+        new THREE.BoxGeometry(treadDepth + 0.025, stepThickness, width),
+        index % 3 === 0 ? edgeStone : stone,
+        x,
+        y - stepThickness / 2,
+        centerZ,
+      );
+      this.addCollider(
+        x,
+        y - stepThickness / 2,
+        centerZ,
+        treadDepth + 0.025,
+        stepThickness,
+        width,
+        0,
+        `Tower staircase tread ${index + 1}`,
+      );
+      if (index % 3 === 1) {
+        const faceX = x - (treadDepth + 0.025) / 2 - 0.015;
+        const runeY = y - stepRise / 2;
+        this.addArchitectureMesh(runeStem, runeStone, faceX, runeY, centerZ);
+        const branch = this.addArchitectureMesh(runeBranch, runeStone, faceX, runeY + 0.025, centerZ + 0.035);
+        branch.rotation.x = Math.PI / 4;
+        const lowerBranch = this.addArchitectureMesh(runeBranch, runeStone, faceX, runeY - 0.02, centerZ - 0.035);
+        lowerBranch.rotation.x = -Math.PI / 4;
+      }
+    }
+
+    const railHeight = 1.05;
+    const railLength = Math.hypot(stepCount * treadDepth, stepCount * stepRise);
+    const railDirection = new THREE.Vector3(stepCount * treadDepth, stepCount * stepRise, 0).normalize();
+    for (const side of [-1, 1]) {
+      const rail = this.addArchitectureMesh(
+        new THREE.CylinderGeometry(0.055, 0.075, railLength, 8),
+        iron,
+        (startX + endX) / 2,
+        baseHeight + stepCount * stepRise / 2 + railHeight,
+        centerZ + side * (width / 2 + 0.13),
+      );
+      rail.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), railDirection);
+
+      for (let index = 0; index <= stepCount; index += 3) {
+        const x = startX + index * treadDepth;
+        const y = baseHeight + index * stepRise;
+        const post = this.addArchitectureMesh(
+          new THREE.CylinderGeometry(0.065, 0.09, railHeight, 8),
+          iron,
+          x,
+          y + railHeight / 2,
+          centerZ + side * (width / 2 + 0.13),
+        );
+        post.castShadow = true;
+      }
+    }
+
+    const portalX = endX + 0.85;
+    const topHeight = baseHeight + stepCount * stepRise;
+    const portalFrame = this.createArchitectureMaterial(0x667779, 0.48, 0.62);
+    for (const side of [-1, 1]) {
+      const z = centerZ + side * (width / 2 + 0.55);
+      this.addArchitectureMesh(new THREE.BoxGeometry(0.78, 4.8, 0.78), edgeStone, portalX, topHeight + 2.4, z);
+      this.addCollider(portalX, topHeight + 2.4, z, 0.78, 4.8, 0.78, 0, 'Staircase portal arch');
+      this.addArchitectureMesh(
+        new THREE.BoxGeometry(0.98, 0.72, 1.02),
+        portalFrame,
+        portalX,
+        topHeight + 4.95,
+        z,
+      );
+    }
+    this.addArchitectureMesh(
+      new THREE.BoxGeometry(0.88, 0.72, width + 1.7),
+      edgeStone,
+      portalX,
+      topHeight + 5.05,
+      centerZ,
+    );
+    this.addCollider(
+      portalX,
+      topHeight + 5.05,
+      centerZ,
+      0.88,
+      0.72,
+      width + 1.7,
+      0,
+      'Staircase portal lintel',
+    );
+    const portalMaterial = new THREE.MeshStandardMaterial({
+      color: 0x9bc7c3,
+      emissive: 0x397d78,
+      emissiveIntensity: 1.55,
+      roughness: 0.38,
+      metalness: 0.3,
+    });
+    this.materials.add(portalMaterial);
+    const portalRing = this.addArchitectureMesh(
+      new THREE.TorusGeometry(1.3, 0.09, 10, 40),
+      portalMaterial,
+      portalX,
+      topHeight + 1.58,
+      centerZ,
+    );
+    portalRing.rotation.y = Math.PI / 2;
+
+    const brazierColor = this.isCinderFloor ? 0xff753d : this.location === 'floor3' ? 0x9bc7df : 0xe7a85d;
+    this.addBrazier(startX - 1.7, centerZ - width / 2 - 1.05, brazierColor);
+    this.addBrazier(endX + 1.7, centerZ - width / 2 - 1.05, brazierColor);
+  }
+
+  private getUnflattenedSurfaceHeight(x: number, z: number): number {
     const radius = Math.hypot(x, z);
     const foothills = Math.pow(Math.max(0, radius - 30), 1.2) * 0.09;
     const undulation = (
@@ -211,15 +407,24 @@ export class WorldEnvironment {
   update(delta: number): void {
     this.elapsed += delta;
     for (const uniform of this.windUniforms) uniform.value = this.elapsed;
+    for (const uniform of this.waterTimeUniforms) uniform.value = this.elapsed;
     this.cloudTexture.offset.x = (this.elapsed * 0.00055) % 1;
 
     const positions = this.particles.geometry.getAttribute('position');
     for (let i = 0; i < positions.count; i++) {
       let x = positions.getX(i) + Math.sin(this.elapsed * 0.27 + i) * delta * 0.2;
-      let y = positions.getY(i) - delta * (0.3 + (i % 5) * 0.08);
+      let y = positions.getY(i);
       let z = positions.getZ(i) + Math.cos(this.elapsed * 0.21 + i * 0.7) * delta * 0.17;
-      if (y < this.getSurfaceHeight(x, z) + 0.35) {
-        y = this.getSurfaceHeight(x, z) + 4 + (i % 6) * 0.5;
+      if (this.location === 'floor2' || this.isCinderFloor) {
+        y += delta * (0.12 + (i % 5) * 0.045);
+        if (y > this.getSurfaceHeight(x, z) + 10) {
+          y = this.getSurfaceHeight(x, z) + 0.3 + (i % 6) * 0.45;
+        }
+      } else {
+        y -= delta * (0.3 + (i % 5) * 0.08);
+        if (y < this.getSurfaceHeight(x, z) + 0.35) {
+          y = this.getSurfaceHeight(x, z) + 4 + (i % 6) * 0.5;
+        }
       }
       if (x > 55) x = -55;
       else if (x < -55) x = 55;
@@ -229,17 +434,45 @@ export class WorldEnvironment {
     }
     positions.needsUpdate = true;
 
+    if (this.smokeParticles) {
+      const smokePositions = this.smokeParticles.geometry.getAttribute('position');
+      for (let i = 0; i < smokePositions.count; i++) {
+        let x = smokePositions.getX(i) + Math.sin(this.elapsed * 0.11 + i * 0.8) * delta * 0.13;
+        let y = smokePositions.getY(i) + delta * (0.18 + (i % 4) * 0.035);
+        let z = smokePositions.getZ(i) + Math.cos(this.elapsed * 0.13 + i) * delta * 0.1;
+        if (y > this.getSurfaceHeight(x, z) + 10) {
+          y = this.getSurfaceHeight(x, z) + 0.8 + (i % 8) * 0.45;
+        }
+        if (x > 28) x = -28;
+        else if (x < -28) x = 28;
+        smokePositions.setXYZ(i, x, y, z);
+      }
+      smokePositions.needsUpdate = true;
+    }
+
     const daylight = 0.5 + 0.5 * Math.sin(this.elapsed * 0.018 - 0.7);
     this.sun.color.copy(this.overcastSky).lerp(this.clearSky, daylight * 0.2);
     this.sun.intensity = this.graphics.directionalLightIntensity * (0.88 + daylight * 0.12);
     this.hemisphere.color.copy(this.overcastSky).lerp(this.clearSky, daylight * 0.08);
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.copy(this.overcastHaze).lerp(this.clearHaze, daylight * 0.28);
-      this.scene.fog.near = 38 + daylight * 7;
-      this.scene.fog.far = 132 + daylight * 16;
+      const fogNear = this.location === 'floor2' ? 30 : this.isCinderFloor ? 24 : this.location === 'floor3' ? 42 : 38;
+      const fogFar = this.location === 'floor2' ? 118 : this.isCinderFloor ? 96 : this.location === 'floor3' ? 148 : 132;
+      this.scene.fog.near = fogNear + daylight * 5;
+      this.scene.fog.far = fogFar + daylight * 16;
     }
     if (this.warmLight) {
       this.warmLight.intensity = 0.78 + Math.sin(this.elapsed * 8.2) * 0.07 + Math.sin(this.elapsed * 13.7) * 0.035;
+    }
+    this.brazierLights.forEach((light, index) => {
+      light.intensity = 1.1 + Math.sin(this.elapsed * (7.4 + index * 0.31)) * 0.12
+        + Math.sin(this.elapsed * (12.8 + index * 0.17)) * 0.055;
+    });
+    if (this.lavaMaterial) {
+      this.lavaMaterial.emissiveIntensity = 1.7 + Math.sin(this.elapsed * 2.4) * 0.25;
+    }
+    if (this.lavaTerrainMaterial) {
+      this.lavaTerrainMaterial.emissiveIntensity = 0.85 + Math.sin(this.elapsed * 1.8) * 0.16;
     }
   }
 
@@ -264,9 +497,12 @@ export class WorldEnvironment {
     const colors = new Float32Array(side * side * 3);
     const uvs = new Float32Array(side * side * 2);
     const heights = new Float32Array(side * side);
+    const snowCoverage = this.location === 'floor1' ? new Float32Array(side * side) : null;
     const indices = new Uint32Array(TERRAIN_SEGMENTS * TERRAIN_SEGMENTS * 6);
-    const palette = this.location === 'floor2'
+    const palette = this.isCinderFloor
       ? [0x514b49, 0x66544a, 0x555353, 0x8a7770]
+      : this.location === 'floor2'
+        ? [0x666a69, 0x56595a, 0x4e5558, 0x9a9e9c]
       : this.location === 'floor3'
         ? [0x69716f, 0x776d62, 0x737a7b, 0xc1c9ca]
         : this.location === 'hub'
@@ -275,7 +511,7 @@ export class WorldEnvironment {
     const grassColor = new THREE.Color(palette[0]);
     const dirtColor = new THREE.Color(palette[1]);
     const rockColor = new THREE.Color(palette[2]);
-    const snowColor = new THREE.Color(palette[3]);
+    const highlandColor = new THREE.Color(palette[3]);
     const blendedColor = new THREE.Color();
     const gridSpacing = WORLD_SIZE / TERRAIN_SEGMENTS;
     let vertex = 0;
@@ -300,14 +536,18 @@ export class WorldEnvironment {
         uvs[vertex * 2] = x / 10;
         uvs[vertex * 2 + 1] = z / 10;
 
-        let pathDistance = Number.POSITIVE_INFINITY;
-        for (const path of this.paths) {
-          const distance = this.distanceToCurve(x, z, path.curve, 44);
-          if (distance < pathDistance) pathDistance = distance;
+        let pathBlend = 0;
+        let bankBlend = 0;
+        if (this.location === 'floor1') {
+          let pathDistance = Number.POSITIVE_INFINITY;
+          for (const path of this.paths) {
+            const distance = this.distanceToCurve(x, z, path.curve, 44);
+            if (distance < pathDistance) pathDistance = distance;
+          }
+          const riverDistance = this.distanceToCurve(x, z, this.riverCurve, 32);
+          pathBlend = 1 - smoothstep(0.7, 2.15, pathDistance);
+          bankBlend = (1 - smoothstep(2.2, 4.2, riverDistance)) * 0.72;
         }
-        const riverDistance = this.distanceToCurve(x, z, this.riverCurve, 32);
-        const pathBlend = 1 - smoothstep(0.7, 2.15, pathDistance);
-        const bankBlend = (1 - smoothstep(2.2, 4.2, riverDistance)) * 0.72;
         const left = heights[row * side + Math.max(0, column - 1)];
         const right = heights[row * side + Math.min(TERRAIN_SEGMENTS, column + 1)];
         const above = heights[Math.max(0, row - 1) * side + column];
@@ -326,14 +566,26 @@ export class WorldEnvironment {
         const exposedStone = Math.max(smoothstep(4, 14, y) * 0.65, smoothstep(0.28, 0.95, slope) * 0.86);
         blendedColor.copy(grassColor).lerp(dirtColor, Math.max(pathBlend, bankBlend));
         blendedColor.lerp(rockColor, exposedStone);
-        const snowCover = smoothstep(6, 14, y)
+        const highlandCover = smoothstep(6, 14, y)
           * (0.68 + 0.32 * Math.sin(x * 0.17 + z * 0.11) ** 2);
+        const lowlandSnow = this.location === 'floor1'
+          ? (0.16 + 0.16 * (0.5 + 0.5 * Math.sin(x * 0.12 + z * 0.08)))
+            * (1 - pathBlend * 0.9)
+            * (1 - bankBlend * 0.55)
+          : 0;
         const groundVariation = (
           Math.sin(x * 0.09 + Math.cos(z * 0.07)) * 0.025
           + Math.cos(z * 0.13 - x * 0.055) * 0.018
         );
-        blendedColor.lerp(snowColor, snowCover * 0.82);
+        const highlandBlend = highlandCover * (this.isCinderFloor ? 0.54 : 0.82);
+        blendedColor.lerp(highlandColor, Math.max(highlandBlend, lowlandSnow));
         blendedColor.multiplyScalar(1 + groundVariation);
+        if (snowCoverage) {
+          const exposedSnow = Math.max(highlandCover, lowlandSnow * 2.2)
+            * (1 - Math.max(pathBlend, bankBlend * 0.7) * 0.88)
+            * (1 - smoothstep(0.48, 1.25, slope) * 0.42);
+          snowCoverage[vertex] = THREE.MathUtils.clamp(exposedSnow, 0, 1);
+        }
         colors[vertex * 3] = blendedColor.r;
         colors[vertex * 3 + 1] = blendedColor.g;
         colors[vertex * 3 + 2] = blendedColor.b;
@@ -358,6 +610,7 @@ export class WorldEnvironment {
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    if (snowCoverage) geometry.setAttribute('aRedSnowCover', new THREE.BufferAttribute(snowCoverage, 1));
     geometry.setIndex(new THREE.BufferAttribute(indices, 1));
     geometry.computeVertexNormals();
     this.geometries.add(geometry);
@@ -370,14 +623,23 @@ export class WorldEnvironment {
       roughness: 1,
       metalness: 0,
     });
+    this.groundMaterials.add(material);
+    if (snowCoverage) this.addSnowBlend(material);
+    if (this.isCinderFloor) {
+      material.emissive.setHex(0xff5124);
+      material.emissiveMap = this.createLavaFissureTexture();
+      material.emissiveIntensity = 0.85;
+      this.lavaTerrainMaterial = material;
+    }
     this.materials.add(material);
-    if (this.location === 'floor1') void this.applyForestGroundMaterial(material);
+    if (this.location === 'floor1') void this.applyForestGroundMaterial();
     const terrain = new THREE.Mesh(geometry, material);
     terrain.receiveShadow = true;
     terrain.frustumCulled = false;
     this.scene.add(terrain);
 
     const body = this.physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    body.userData = { kind: 'environment', label: 'Floor terrain trimesh' };
     this.physics.createCollider(
       RAPIER.ColliderDesc.trimesh(positions, indices).setFriction(1.1),
       body,
@@ -387,7 +649,7 @@ export class WorldEnvironment {
     this.buildWorldBoundaries();
   }
 
-  private async applyForestGroundMaterial(material: THREE.MeshStandardMaterial): Promise<void> {
+  private async applyForestGroundMaterial(): Promise<void> {
     const pbr = await this.assets.createPBRMaterial({
       roughness: 1,
       metalness: 0,
@@ -397,22 +659,98 @@ export class WorldEnvironment {
     });
     if (this.disposed) return;
 
-    material.map = pbr.map ?? material.map;
-    material.normalMap = pbr.normalMap;
-    material.roughnessMap = pbr.roughnessMap;
-    material.normalScale.set(0.65, 0.65);
-    for (const texture of [material.map, material.normalMap, material.roughnessMap]) {
-      if (!texture) continue;
-      texture.wrapS = THREE.RepeatWrapping;
-      texture.wrapT = THREE.RepeatWrapping;
-      texture.needsUpdate = true;
+    for (const groundMaterial of this.groundMaterials) {
+      groundMaterial.map = pbr.map ?? groundMaterial.map;
+      groundMaterial.normalMap = pbr.normalMap;
+      groundMaterial.roughnessMap = pbr.roughnessMap;
+      groundMaterial.normalScale.set(0.72, 0.72);
+      for (const texture of [groundMaterial.map, groundMaterial.normalMap, groundMaterial.roughnessMap]) {
+        if (!texture) continue;
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.RepeatWrapping;
+        texture.needsUpdate = true;
+      }
+      groundMaterial.needsUpdate = true;
     }
-    material.needsUpdate = true;
+  }
+
+  private addSnowBlend(material: THREE.MeshStandardMaterial): void {
+    const snowAlbedo = this.createSnowTexture();
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.redSnowAlbedo = { value: snowAlbedo };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nattribute float aRedSnowCover;\nvarying float vRedSnowCover;',
+        )
+        .replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvRedSnowCover = aRedSnowCover;',
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform sampler2D redSnowAlbedo;\nvarying float vRedSnowCover;',
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float redSnowAmount = smoothstep(0.2, 0.78, vRedSnowCover);
+          vec3 redSnowColor = texture2D(redSnowAlbedo, vMapUv * 2.4).rgb;
+          diffuseColor.rgb = mix(diffuseColor.rgb, redSnowColor, redSnowAmount);`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          roughnessFactor = mix(roughnessFactor, 0.96, redSnowAmount);`,
+        );
+    };
+    material.customProgramCacheKey = () => 'red-nordic-ground-snow-v1';
+  }
+
+  private createSnowTexture(): THREE.DataTexture {
+    const size = 256;
+    const pixels = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const broad = Math.sin(x * 0.071 + Math.cos(y * 0.047)) * 3.2
+          + Math.cos(y * 0.093 - Math.sin(x * 0.061)) * 2.5;
+        const grain = Math.sin(x * 0.83 + Math.cos(y * 0.59)) * 1.8
+          + Math.cos(y * 0.77 - Math.sin(x * 0.91)) * 1.4;
+        const crystal = Math.sin((x + y) * 1.87 + Math.cos(x * 0.23)) * 1.1;
+        const value = broad + grain + crystal;
+        const offset = (y * size + x) * 4;
+        pixels[offset] = 224 + value;
+        pixels[offset + 1] = 232 + value;
+        pixels[offset + 2] = 237 + value;
+        pixels[offset + 3] = 255;
+      }
+    }
+    const texture = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.generateMipmaps = true;
+    texture.anisotropy = Math.min(this.graphics.textureAnisotropy, 8);
+    texture.needsUpdate = true;
+    this.textures.add(texture);
+    return texture;
   }
 
   private createGroundTexture(): THREE.DataTexture {
     const size = 256;
     const pixels = new Uint8Array(size * size * 4);
+    const [baseRed, baseGreen, baseBlue] = this.isCinderFloor
+      ? [106, 96, 91]
+      : this.location === 'floor2'
+        ? [108, 112, 112]
+      : this.location === 'floor3'
+        ? [122, 135, 145]
+        : this.location === 'hub'
+          ? [132, 123, 106]
+          : [116, 119, 88];
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         const u = (x / size) * Math.PI * 2;
@@ -423,9 +761,9 @@ export class WorldEnvironment {
           + Math.cos(v * 6.4 - Math.sin(u * 4.2)) * 1.2;
         const fleck = Math.sin(u * 11.2 + Math.cos(v * 8.6)) * 0.8;
         const offset = (y * size + x) * 4;
-        pixels[offset] = 116 + broad + fine + fleck;
-        pixels[offset + 1] = 119 + broad * 1.12 + fine * 0.92 + fleck;
-        pixels[offset + 2] = 88 + broad * 0.64 + fine * 0.75 + fleck;
+        pixels[offset] = baseRed + broad + fine + fleck;
+        pixels[offset + 1] = baseGreen + broad * 1.12 + fine * 0.92 + fleck;
+        pixels[offset + 2] = baseBlue + broad * 0.64 + fine * 0.75 + fleck;
         pixels[offset + 3] = 255;
       }
     }
@@ -436,6 +774,41 @@ export class WorldEnvironment {
     texture.magFilter = THREE.LinearFilter;
     texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.anisotropy = Math.min(this.graphics.textureAnisotropy, 8);
+    texture.generateMipmaps = true;
+    texture.needsUpdate = true;
+    this.textures.add(texture);
+    return texture;
+  }
+
+  private createLavaFissureTexture(): THREE.DataTexture {
+    const size = 256;
+    const pixels = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const u = (x / size) * Math.PI * 2;
+        const v = (y / size) * Math.PI * 2;
+        const crackA = Math.abs(Math.sin(u * 3.2 + Math.sin(v * 2.1) * 0.7 + Math.cos(v * 5.3) * 0.12));
+        const crackB = Math.abs(Math.sin(v * 3.5 + Math.sin(u * 1.9) * 0.65 + Math.sin(u * 6.1) * 0.1));
+        const crack = 1 - smoothstep(0.018, 0.072, Math.min(crackA, crackB));
+        const broken = 0.24 + 0.76 * smoothstep(
+          -0.5,
+          0.42,
+          Math.sin(u * 1.4 + v * 0.9) * Math.cos(v * 1.7 - u * 0.6),
+        );
+        const value = Math.round(crack * broken * 255);
+        const offset = (y * size + x) * 4;
+        pixels[offset] = value;
+        pixels[offset + 1] = value;
+        pixels[offset + 2] = value;
+        pixels[offset + 3] = 255;
+      }
+    }
+    const texture = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.generateMipmaps = true;
     texture.needsUpdate = true;
     this.textures.add(texture);
@@ -454,6 +827,7 @@ export class WorldEnvironment {
       const body = this.physics.createRigidBody(
         RAPIER.RigidBodyDesc.fixed().setTranslation(x, wallHeight / 2 - 3, z),
       );
+      body.userData = { kind: 'boundary', label: 'World boundary wall' };
       this.physics.createCollider(
         RAPIER.ColliderDesc.cuboid(width / 2, wallHeight / 2, depth / 2),
         body,
@@ -511,6 +885,7 @@ export class WorldEnvironment {
         }),
       );
       this.materials.add(path.material);
+      this.groundMaterials.add(path.material);
       path.receiveShadow = true;
       this.scene.add(path);
     }
@@ -519,16 +894,32 @@ export class WorldEnvironment {
   private buildRiver(): void {
     const bankCurve = this.curveFollowingGround(this.riverCurve, 0.015);
     const waterCurve = this.curveFollowingGround(this.riverCurve, 0.34);
+    const time = { value: 0 };
+    const waterMaterial = new THREE.MeshStandardMaterial({
+      color: 0x82a9a4,
+      roughness: 0.24,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
+    waterMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.uRiverTime = time;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float uRiverTime;')
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          transformed.y += sin(position.x * 0.82 + position.z * 0.57 + uRiverTime * 1.3) * 0.035
+            + cos(position.z * 1.17 - uRiverTime * 0.9) * 0.018;`,
+        );
+    };
+    waterMaterial.customProgramCacheKey = () => 'red-valley-river-ripple-v1';
+    this.materials.add(waterMaterial);
+    this.waterTimeUniforms.push(time);
     const water = new THREE.Mesh(
       new THREE.TubeGeometry(waterCurve, 160, 1.34, 10, false),
-      new THREE.MeshStandardMaterial({
-        color: 0x9ac4b4,
-        roughness: 0.2,
-        metalness: 0.12,
-        transparent: true,
-        opacity: 0.84,
-        depthWrite: false,
-      }),
+      waterMaterial,
     );
     water.castShadow = false;
     water.receiveShadow = true;
@@ -545,6 +936,32 @@ export class WorldEnvironment {
     bank.receiveShadow = true;
     this.trackObject(bank);
     this.scene.add(bank);
+
+    const foamMaterial = new THREE.MeshBasicMaterial({
+      color: 0xb6d5ca,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    });
+    this.materials.add(foamMaterial);
+    const riverPoints = this.riverCurve.getPoints(80);
+    for (const side of [-1, 1]) {
+      const foamPoints = riverPoints.map((point, index) => {
+        const tangent = this.riverCurve.getTangentAt(index / (riverPoints.length - 1)).setY(0).normalize();
+        const offset = 1.16 + Math.sin(index * 1.9) * 0.12;
+        const x = point.x - tangent.z * offset * side;
+        const z = point.z + tangent.x * offset * side;
+        return new THREE.Vector3(x, this.getSurfaceHeight(x, z) + 0.31, z);
+      });
+      const foam = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(foamPoints), 180, 0.035, 5, false),
+        foamMaterial,
+      );
+      foam.castShadow = false;
+      foam.renderOrder = 2;
+      this.trackObject(foam);
+      this.scene.add(foam);
+    }
 
     const shorelineMat = new THREE.MeshStandardMaterial({ color: 0x667454, roughness: 1 });
     this.materials.add(shorelineMat);
@@ -628,14 +1045,22 @@ export class WorldEnvironment {
     });
 
     const skyGeometry = new THREE.SphereGeometry(280, 24, 16);
+    const [horizonHex, zenithHex] = this.isCinderFloor
+      ? [0x896657, 0x392c2d]
+      : this.location === 'floor2'
+        ? [0x788589, 0x343b3e]
+      : this.location === 'floor3'
+        ? [0x8faabb, 0x2d3d4b]
+        : [0x87939a, 0x53626c];
+    const horizon = new THREE.Color(horizonHex);
+    const zenith = new THREE.Color(zenithHex);
+    const skyColor = new THREE.Color();
     const skyColors: number[] = [];
     const skyPosition = skyGeometry.getAttribute('position');
     for (let i = 0; i < skyPosition.count; i++) {
       const height = smoothstep(-0.04, 0.72, skyPosition.getY(i) / 280);
-      const horizon = new THREE.Color(0x87939a);
-      const zenith = new THREE.Color(0x53626c);
-      const color = horizon.lerp(zenith, height * 0.78);
-      skyColors.push(color.r, color.g, color.b);
+      skyColor.copy(horizon).lerp(zenith, height * 0.78);
+      skyColors.push(skyColor.r, skyColor.g, skyColor.b);
     }
     skyGeometry.setAttribute('color', new THREE.Float32BufferAttribute(skyColors, 3));
     this.geometries.add(skyGeometry);
@@ -652,10 +1077,10 @@ export class WorldEnvironment {
 
     this.cloudTexture = this.createCloudTexture();
     const cloudMaterial = new THREE.MeshBasicMaterial({
-      color: 0xadb8be,
+      color: this.isCinderFloor ? 0x806057 : this.location === 'floor2' ? 0x747c7e : this.location === 'floor3' ? 0x8193a0 : 0xadb8be,
       map: this.cloudTexture,
       transparent: true,
-      opacity: 0.48,
+      opacity: this.isCinderFloor ? 0.34 : this.location === 'floor2' ? 0.26 : 0.48,
       depthWrite: false,
       side: THREE.BackSide,
       fog: false,
@@ -695,8 +1120,12 @@ export class WorldEnvironment {
     const geometry = new THREE.IcosahedronGeometry(1, 2);
     const positions = geometry.getAttribute('position');
     const colors = new Float32Array(positions.count * 3);
-    const rock = new THREE.Color(0x58636b);
-    const snow = new THREE.Color(0xc8d1d2);
+    const rock = new THREE.Color(
+      this.isCinderFloor ? 0x3c3030 : this.location === 'floor2' ? 0x40474a : this.location === 'floor3' ? 0x4e5e6a : 0x58636b,
+    );
+    const highland = new THREE.Color(
+      this.isCinderFloor ? 0x786357 : this.location === 'floor2' ? 0x969da0 : this.location === 'floor3' ? 0xb9c9d1 : 0xc8d1d2,
+    );
     const surface = new THREE.Color();
 
     for (let vertex = 0; vertex < positions.count; vertex++) {
@@ -706,8 +1135,8 @@ export class WorldEnvironment {
       const noise = Math.sin(x * 7.1 + z * 11.7 + seed * 1.7) * 0.065
         + Math.cos(y * 12.3 - x * 8.2 + seed) * 0.035;
       positions.setXYZ(vertex, x * (1 + noise), y * (1 + noise), z * (1 + noise));
-      const snowline = smoothstep(0.16 + seed * 0.015, 0.78 + seed * 0.012, y + noise);
-      surface.copy(rock).lerp(snow, snowline * 0.92);
+      const highlandLine = smoothstep(0.16 + seed * 0.015, 0.78 + seed * 0.012, y + noise);
+      surface.copy(rock).lerp(highland, highlandLine * 0.92);
       colors[vertex * 3] = surface.r;
       colors[vertex * 3 + 1] = surface.g;
       colors[vertex * 3 + 2] = surface.b;
@@ -800,18 +1229,25 @@ export class WorldEnvironment {
   private buildForest(): void {
     const random = randomGenerator(93751);
     const trunkGeometry = createTrunkGeometry();
+    const rootCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.12, 0.055, 0),
+      new THREE.Vector3(0.38, 0.025, 0.05),
+      new THREE.Vector3(0.8, -0.055, 0.17),
+    ]);
+    const rootGeometry = new THREE.TubeGeometry(rootCurve, 8, 0.075, 6, false);
     const pineGeometry = createCanopyGeometry('pine', 1);
     const leafGeometry = createCanopyGeometry('broadleaf', 3);
     const pineLodGeometry = createCanopyGeometry('pine', 0);
     const leafLodGeometry = createCanopyGeometry('broadleaf', 1);
+    const snowCapGeometry = new THREE.ConeGeometry(0.7, 0.34, 10, 2);
     const bushGeometry = new THREE.IcosahedronGeometry(1, 1);
     const fernGeometry = new THREE.ConeGeometry(0.12, 0.78, 4);
     const grassGeometry = new THREE.ConeGeometry(0.075, 0.52, 4);
     const rockGeometry = new THREE.DodecahedronGeometry(1, 1);
     const flowerGeometry = new THREE.IcosahedronGeometry(0.075, 1);
     for (const geometry of [
-      trunkGeometry, pineGeometry, leafGeometry, pineLodGeometry, leafLodGeometry, bushGeometry,
-      fernGeometry, grassGeometry, rockGeometry, flowerGeometry,
+      trunkGeometry, rootGeometry, pineGeometry, leafGeometry, pineLodGeometry, leafLodGeometry,
+      snowCapGeometry, bushGeometry, fernGeometry, grassGeometry, rockGeometry, flowerGeometry,
     ]) this.geometries.add(geometry);
 
     const bark = this.assets.materials.bark;
@@ -819,6 +1255,8 @@ export class WorldEnvironment {
     const pineLight = this.createWindMaterial(this.assets.materials.leavesLight);
     const fernMaterial = this.createWindMaterial(this.assets.materials.leavesLight);
     const grassMaterial = this.createWindMaterial(this.assets.materials.grass);
+    const snowMaterial = new THREE.MeshStandardMaterial({ color: 0xc8d4d7, roughness: 0.94 });
+    this.materials.add(snowMaterial);
     const frostColor = new THREE.Color(0xb9c6c7);
     const batches = new Map<string, Map<string, InstanceSpec[]>>();
     const add = (kind: string, x: number, z: number, spec: InstanceSpec): void => {
@@ -851,6 +1289,13 @@ export class WorldEnvironment {
         rotation,
         scale: new THREE.Vector3(0.16 * size, (isDeciduous ? 3.3 : 3.7) * size, 0.16 * size),
       });
+      for (let root = 0; root < 3; root++) {
+        add('root', x, z, {
+          position: new THREE.Vector3(x, ground + 0.07, z),
+          rotation: new THREE.Euler(0, yaw + root * (Math.PI * 2 / 3), 0),
+          scale: new THREE.Vector3(size, size, size),
+        });
+      }
       if (i % 3 === 0) this.addTrunkCollider(x, ground, z, size);
       if (isDeciduous) {
         const crowns = isDistant
@@ -864,7 +1309,7 @@ export class WorldEnvironment {
         for (const [offsetX, offsetY, offsetZ, crownSize] of crowns) {
           const crownMaterial = random() < 0.38 ? 'leafLight' : 'leafDark';
           const leafColor = new THREE.Color().setHSL(0.27 + random() * 0.04, 0.28, 0.38 + random() * 0.08);
-          leafColor.lerp(frostColor, smoothstep(5, 12, ground) * (0.32 + random() * 0.38));
+          leafColor.lerp(frostColor, 0.18 + smoothstep(5, 12, ground) * (0.32 + random() * 0.38));
           add(isDistant ? 'leafLod' : crownMaterial, x, z, {
             position: new THREE.Vector3(x + offsetX * size, ground + offsetY * size, z + offsetZ * size),
             rotation: new THREE.Euler(0, yaw, 0),
@@ -888,17 +1333,29 @@ export class WorldEnvironment {
             scale: new THREE.Vector3(radius * size, tierHeight * size, radius * size),
             color: new THREE.Color().setHSL(0.31 + random() * 0.035, 0.3, 0.3 + random() * 0.1),
           });
+          const capHeight = tierHeight * 0.5;
+          add('snowCap', x, z, {
+            position: new THREE.Vector3(
+              x,
+              ground + (height + capHeight - 0.1) * size,
+              z,
+            ),
+            rotation: new THREE.Euler(0, yaw, 0),
+            scale: new THREE.Vector3(radius * 0.52 * size, size, radius * 0.52 * size),
+          });
         });
       }
     }
 
     this.addChunkedInstances(batches.get('trunk'), trunkGeometry, bark, true, true);
+    this.addChunkedInstances(batches.get('root'), rootGeometry, bark, true, true);
     this.addChunkedInstances(batches.get('pineDark'), pineGeometry, pineDark, true, true);
     this.addChunkedInstances(batches.get('pineLight'), pineGeometry, pineLight, true, true);
     this.addChunkedInstances(batches.get('leafDark'), leafGeometry, pineDark, true, true);
     this.addChunkedInstances(batches.get('leafLight'), leafGeometry, pineLight, true, true);
     this.addChunkedInstances(batches.get('pineLod'), pineLodGeometry, pineDark, true, true);
     this.addChunkedInstances(batches.get('leafLod'), leafLodGeometry, pineLight, true, true);
+    this.addChunkedInstances(batches.get('snowCap'), snowCapGeometry, snowMaterial, false, true);
 
     const shrubBatches = new Map<string, InstanceSpec[]>();
     for (let i = 0; i < 250; i++) {
@@ -1021,11 +1478,157 @@ export class WorldEnvironment {
     }
   }
 
+  private async buildNatureKit(): Promise<void> {
+    const countsByLocation: Record<GameLocation, readonly number[]> = {
+      hub: [0, 0, 0, 0, 0, 0],
+      floor1: [18, 14, 11, 34, 12, 22],
+      floor2: [0, 0, 0, 0, 22, 36],
+      floor3: [4, 0, 0, 0, 18, 28],
+      floor4: [0, 0, 0, 0, 26, 34],
+    };
+    const [pineCount, bushCount, fernCount, grassCount, rockCount, pebbleCount] = countsByLocation[this.location];
+    const definitions = [
+      { name: 'Pine_1', count: pineCount, height: 6.2, tint: 0.72, shadows: true },
+      { name: 'Bush_Common', count: bushCount, height: 1.15, tint: 0.64, shadows: false },
+      { name: 'Fern_1', count: fernCount, height: 0.9, tint: 0.68, shadows: false },
+      { name: 'Grass_Common_Tall', count: grassCount, height: 0.72, tint: 0.62, shadows: false },
+      { name: 'Rock_Medium_1', count: rockCount, height: 1.25, tint: 0.7, shadows: true },
+      { name: 'Pebble_Round_1', count: pebbleCount, height: 0.4, tint: 0.76, shadows: false },
+    ] as const;
+    const random = randomGenerator(this.location === 'floor1' ? 48291 : this.location === 'floor2' ? 48292 : this.location === 'floor3' ? 48293 : 48294);
+    for (const definition of definitions) {
+      if (this.disposed) return;
+      if (definition.count === 0) continue;
+      const path = `assets/environment/nature-megakit/glTF/${definition.name}.gltf`;
+      try {
+        const response = await fetch(this.assets.resolveAssetUrl(path), { method: 'HEAD' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const loaded = await this.assets.loadModel(path, () => new THREE.Group());
+        if (this.disposed) {
+          this.assets.releaseModel(loaded.scene);
+          return;
+        }
+        let renderable = false;
+        loaded.scene.traverse((object) => {
+          if (object instanceof THREE.Mesh) renderable = true;
+        });
+        if (!renderable) {
+          this.assets.releaseModel(loaded.scene);
+          throw new Error('The glTF contains no renderable meshes.');
+        }
+        this.loadedModels.push(loaded.scene);
+        this.addNatureInstances(loaded.scene, definition, random);
+      } catch (error) {
+        console.error(`Could not load Nature MegaKit model "${path}".`, error);
+      }
+    }
+  }
+
+  private addNatureInstances(
+    source: THREE.Object3D,
+    definition: {
+      name: string;
+      count: number;
+      height: number;
+      tint: number;
+      shadows: boolean;
+    },
+    random: () => number,
+  ): void {
+    source.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(source);
+    const sourceHeight = bounds.getSize(new THREE.Vector3()).y;
+    if (!Number.isFinite(sourceHeight) || sourceHeight <= 0) {
+      throw new Error(`Nature model "${definition.name}" has invalid vertical bounds.`);
+    }
+    const center = bounds.getCenter(new THREE.Vector3());
+    const inverseRoot = source.matrixWorld.clone().invert();
+    const instances: InstanceSpec[] = [];
+    if (definition.name === 'Rock_Medium_1' && this.location === 'floor1') {
+      for (let index = 0; index < 8; index++) {
+        const progress = 0.12 + index * 0.105;
+        const riverPoint = this.riverCurve.getPointAt(progress);
+        const tangent = this.riverCurve.getTangentAt(progress).setY(0).normalize();
+        const side = index % 2 === 0 ? 1 : -1;
+        const offset = 2.85 + random() * 0.52;
+        const x = riverPoint.x - tangent.z * offset * side;
+        const z = riverPoint.z + tangent.x * offset * side;
+        instances.push({
+          position: new THREE.Vector3(x, this.getSurfaceHeight(x, z), z),
+          rotation: new THREE.Euler((random() - 0.5) * 0.18, random() * Math.PI * 2, (random() - 0.5) * 0.18),
+          scale: new THREE.Vector3().setScalar((definition.height / sourceHeight) * (0.72 + random() * 0.62)),
+        });
+      }
+    }
+    const attempts = definition.count * 18;
+    for (let attempt = 0; instances.length < definition.count && attempt < attempts; attempt++) {
+      const angle = random() * Math.PI * 2;
+      const radius = 18 + random() * 29;
+      const x = Math.cos(angle) * radius + (random() - 0.5) * 7;
+      const z = Math.sin(angle) * radius + (random() - 0.5) * 7;
+      if (this.location === 'floor1' && !this.isVegetationLocation(x, z, definition.height * 0.3)) continue;
+      if (this.location !== 'floor1' && Math.hypot(x, z + 27) < 14) continue;
+      if (definition.name === 'Rock_Medium_1' && this.location === 'floor1' && this.distanceToCurve(x, z, this.riverCurve, 36) < 4.1) continue;
+      const ground = this.getSurfaceHeight(x, z);
+      const scaleFactor = 0.74 + random() * 0.62;
+      instances.push({
+        position: new THREE.Vector3(x, ground, z),
+        rotation: new THREE.Euler(
+          definition.name === 'Pine_1' ? 0 : (random() - 0.5) * 0.18,
+          random() * Math.PI * 2,
+          definition.name === 'Pine_1' ? 0 : (random() - 0.5) * 0.18,
+        ),
+        scale: new THREE.Vector3().setScalar((definition.height / sourceHeight) * scaleFactor),
+      });
+    }
+    if (instances.length === 0) return;
+
+    source.traverse((object) => {
+      if (!(object instanceof THREE.Mesh) || object instanceof THREE.SkinnedMesh) return;
+      const geometry = object.geometry.clone();
+      const relativeTransform = inverseRoot.clone().multiply(object.matrixWorld);
+      geometry.applyMatrix4(relativeTransform);
+      geometry.translate(-center.x, -bounds.min.y, -center.z);
+      this.geometries.add(geometry);
+      const sourceMaterials = Array.isArray(object.material) ? object.material : [object.material];
+      const materials = sourceMaterials.map((material) => {
+        const adjusted = material.clone();
+        if (adjusted instanceof THREE.MeshStandardMaterial) {
+          adjusted.color.multiplyScalar(definition.tint);
+          adjusted.roughness = Math.max(adjusted.roughness, 0.82);
+          adjusted.metalness = 0;
+          if (definition.name === 'Grass_Common_Tall') adjusted.side = THREE.DoubleSide;
+        }
+        this.materials.add(adjusted);
+        return adjusted;
+      });
+      const mesh = new THREE.InstancedMesh(
+        geometry,
+        Array.isArray(object.material) ? materials : materials[0],
+        instances.length,
+      );
+      const matrix = new THREE.Matrix4();
+      const quaternion = new THREE.Quaternion();
+      instances.forEach((instance, index) => {
+        quaternion.setFromEuler(instance.rotation);
+        matrix.compose(instance.position, quaternion, instance.scale);
+        mesh.setMatrixAt(index, matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      mesh.castShadow = definition.shadows;
+      mesh.receiveShadow = definition.shadows;
+      this.scene.add(mesh);
+    });
+  }
+
   private isVegetationLocation(x: number, z: number, margin: number): boolean {
-    if (Math.hypot(x, z - 13) < 7 + margin) return false;
+    const spawn = this.anchors[0];
+    if (spawn && Math.hypot(x - spawn.x, z - spawn.z) < 7 + margin) return false;
     if (Math.hypot(x + 15, z + 13) < 8 + margin) return false;
     if (Math.hypot(x - 19, z + 4) < 8 + margin) return false;
     if (Math.hypot(x + 29, z - 17) < 7 + margin) return false;
+    if (Math.hypot(x, z + 21) < 16 + margin) return false;
     if (this.distanceToCurve(x, z, this.riverCurve, 36) < 4.3 + margin) return false;
     return this.paths.every(({ curve, width }) =>
       this.distanceToCurve(x, z, curve, 36) > width * 0.5 + margin);
@@ -1091,6 +1694,182 @@ export class WorldEnvironment {
   }
 
   private buildRuin(): void {
+    void this.buildElderwatchArchitecture();
+  }
+
+  private async buildElderwatchArchitecture(): Promise<void> {
+    const [fort, door] = await Promise.all([
+      this.assets.loadModel(
+        'assets/environment/architecture/modular_fort_01/modular_fort_01_1k.gltf',
+        () => new THREE.Group(),
+      ),
+      this.assets.loadModel(
+        'assets/environment/architecture/large_castle_door/large_castle_door_1k.gltf',
+        () => new THREE.Group(),
+      ),
+    ]);
+    if (this.disposed) {
+      this.assets.releaseModel(fort.scene);
+      this.assets.releaseModel(door.scene);
+      return;
+    }
+
+    const parts = new Map(fort.scene.children.map((part) => [part.name, part]));
+    const requiredParts = [
+      'modular_fort_01_wall_thin_gate_01',
+      'modular_fort_01_wall_thick_straight_01',
+      'modular_fort_01_wall_thick_straight_02',
+      'modular_fort_01_tower_round',
+      'modular_fort_01_wall_thin_straight_01',
+      'modular_fort_01_wall_thin_straight_02',
+    ];
+    if (requiredParts.some((name) => !parts.has(name))) {
+      console.error('Elderwatch architecture is missing required modular fort components; retaining the existing ruins.');
+      this.assets.releaseModel(fort.scene);
+      this.assets.releaseModel(door.scene);
+      this.buildPrimitiveRuin();
+      return;
+    }
+
+    let hasFortMeshes = false;
+    fort.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh) hasFortMeshes = true;
+    });
+    if (!hasFortMeshes) {
+      console.error('Elderwatch fort asset contains no renderable meshes; retaining the existing ruins.');
+      this.assets.releaseModel(fort.scene);
+      this.assets.releaseModel(door.scene);
+      this.buildPrimitiveRuin();
+      return;
+    }
+
+    const center = new THREE.Vector3(
+      ELDERWATCH_FORT.x,
+      this.getSurfaceHeight(ELDERWATCH_FORT.x, ELDERWATCH_FORT.z),
+      ELDERWATCH_FORT.z,
+    );
+    const gateYaw = ELDERWATCH_FORT.rotationY;
+    const localToWorld = (x: number, z: number): THREE.Vector3 => {
+      const position = elderwatchLocalToWorld(x, z);
+      return new THREE.Vector3(position.x, 0, position.z);
+    };
+    const groundOffset = (x: number, z: number): number => {
+      const position = localToWorld(x, z);
+      return this.getSurfaceHeight(position.x, position.z) - center.y;
+    };
+
+    fort.scene.clear();
+    fort.scene.position.copy(center);
+    fort.scene.rotation.y = gateYaw;
+    const placePart = (name: string, x: number, z: number, rotationY = 0): THREE.Object3D => {
+      const part = parts.get(name);
+      if (!part) throw new Error(`Missing Elderwatch component "${name}".`);
+      part.position.set(x, groundOffset(x, z), z);
+      part.rotation.set(0, rotationY, 0);
+      part.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = true;
+          object.receiveShadow = true;
+        }
+      });
+      fort.scene.add(part);
+      return part;
+    };
+
+    placePart('modular_fort_01_wall_thin_gate_01', -1.335, -3.705);
+    placePart('modular_fort_01_wall_thick_straight_01', -2.086, 3.705);
+    placePart('modular_fort_01_wall_thick_straight_02', -2.114, -18.267);
+
+    const tower = parts.get('modular_fort_01_tower_round');
+    if (!tower) throw new Error('Missing Elderwatch round tower component.');
+    const westTower = tower.clone(true);
+    westTower.name = `${tower.name}_west`;
+    fort.scene.add(westTower);
+    westTower.position.set(0, groundOffset(0, ELDERWATCH_FORT.towerLocalZ), ELDERWATCH_FORT.towerLocalZ);
+    westTower.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        object.castShadow = true;
+        object.receiveShadow = true;
+      }
+    });
+    placePart(tower.name, 0, -ELDERWATCH_FORT.towerLocalZ);
+
+    placePart('modular_fort_01_wall_thin_straight_01', -15, 26.075, Math.PI / 2);
+    placePart('modular_fort_01_wall_thin_straight_02', -15, -23.525, Math.PI / 2);
+
+    let hasDoorMeshes = false;
+    door.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh) hasDoorMeshes = true;
+    });
+    if (hasDoorMeshes) {
+      door.scene.scale.setScalar(1.25);
+      door.scene.rotation.y = Math.PI / 2;
+      const leftDoor = door.scene.getObjectByName('large_castle_door_left');
+      const rightDoor = door.scene.getObjectByName('large_castle_door_right');
+      if (leftDoor) leftDoor.rotation.y = -1.05;
+      if (rightDoor) rightDoor.rotation.y = 1.05;
+      door.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = true;
+          object.receiveShadow = true;
+        }
+      });
+      fort.scene.add(door.scene);
+      this.loadedModels.push(door.scene);
+    } else {
+      console.error('Elderwatch castle door asset contains no renderable meshes; using the fort gate without doors.');
+      this.assets.releaseModel(door.scene);
+    }
+
+    this.scene.add(fort.scene);
+    this.loadedModels.push(fort.scene);
+
+    const gateLight = new THREE.PointLight(0x9bc4d0, 1.25, 12, 2);
+    gateLight.position.set(center.x, center.y + 3.4, center.z);
+    this.scene.add(gateLight);
+
+    for (const z of [-11.9, 11.9]) {
+      const position = localToWorld(0, z);
+      const ground = this.getSurfaceHeight(position.x, position.z);
+      this.addCollider(
+        position.x,
+        ground + 4.25,
+        position.z,
+        4.2,
+        8.5,
+        12.7,
+        gateYaw,
+        `Elderwatch gate wall ${z < 0 ? 'north' : 'south'}`,
+      );
+    }
+    for (const z of [-ELDERWATCH_FORT.towerLocalZ, ELDERWATCH_FORT.towerLocalZ]) {
+      const position = localToWorld(0, z);
+      const ground = this.getSurfaceHeight(position.x, position.z);
+      this.addCylinderCollider(
+        position.x,
+        ground,
+        position.z,
+        ELDERWATCH_FORT.towerHeight,
+        ELDERWATCH_FORT.towerCollisionRadius,
+        z > 0 ? 'Elderwatch spawn-side tower' : 'Elderwatch far tower',
+      );
+    }
+    for (const z of [-24.8, 24.8]) {
+      const position = localToWorld(-7.6, z);
+      const ground = this.getSurfaceHeight(position.x, position.z);
+      this.addCollider(
+        position.x,
+        ground + 4.3,
+        position.z,
+        14.8,
+        8.6,
+        2.55,
+        gateYaw + Math.PI / 2,
+      );
+    }
+  }
+
+  private buildPrimitiveRuin(): void {
     const center = new THREE.Vector3(-15, this.getSurfaceHeight(-15, -13), -13);
     const platform = new THREE.Mesh(
       new THREE.BoxGeometry(10, 0.38, 8),
@@ -1206,6 +1985,136 @@ export class WorldEnvironment {
       rubble.receiveShadow = true;
       this.scene.add(rubble);
     }
+  }
+
+  private buildNordicArena(): void {
+    const centerX = 0;
+    const centerZ = -21;
+    const stoneMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.96,
+      metalness: 0,
+    });
+    this.materials.add(stoneMaterial);
+
+    const placements = [
+      [-14, -21, 4.4, -0.08],
+      [-9.5, -31, 3.7, 0.06],
+      [0, -35, 5.1, -0.04],
+      [10, -31, 4.1, 0.09],
+      [14, -21, 4.8, -0.06],
+      [10, -11, 3.8, 0.05],
+    ] as const;
+    const geometries = [0, 1, 2].map((seed) => this.createMenhirGeometry(seed + 11));
+    geometries.forEach((geometry) => this.geometries.add(geometry));
+    const instances = geometries.map(() => [] as Array<{
+      matrix: THREE.Matrix4;
+      color: THREE.Color;
+    }>);
+    const quaternion = new THREE.Quaternion();
+    const matrix = new THREE.Matrix4();
+
+    placements.forEach(([x, z, height, lean], index) => {
+      const variant = index % geometries.length;
+      const ground = this.getSurfaceHeight(x, z);
+      const rotation = new THREE.Euler(lean, index * 1.7, (index % 2 === 0 ? 1 : -1) * lean * 0.6);
+      quaternion.setFromEuler(rotation);
+      matrix.compose(
+        new THREE.Vector3(x, ground, z),
+        quaternion,
+        new THREE.Vector3(4.1 + (index % 3) * 0.35, height, 3.6 + (index % 2) * 0.4),
+      );
+      instances[variant].push({
+        matrix: matrix.clone(),
+        color: new THREE.Color().setHSL(0.52, 0.08, 0.92 - (index % 3) * 0.025),
+      });
+      this.addCollider(x, ground + height / 2, z, 2.2, height, 2, 0, `Nordic arena menhir ${index + 1}`);
+    });
+
+    instances.forEach((stones, index) => {
+      const mesh = new THREE.InstancedMesh(geometries[index], stoneMaterial, stones.length);
+      stones.forEach(({ matrix: instanceMatrix, color }, instance) => {
+        mesh.setMatrixAt(instance, instanceMatrix);
+        mesh.setColorAt(instance, color);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    });
+
+    const frostLight = new THREE.PointLight(0x9abdc5, 0.65, 15, 2);
+    frostLight.position.set(centerX, this.getSurfaceHeight(centerX, centerZ) + 1.2, centerZ);
+    this.scene.add(frostLight);
+  }
+
+  private createMenhirGeometry(seed: number): THREE.BufferGeometry {
+    const segments = 9;
+    const levels = 7;
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    const stone = new THREE.Color(0x535a59);
+    const frost = new THREE.Color(0xb7c4c6);
+    const surface = new THREE.Color();
+
+    for (let level = 0; level <= levels; level++) {
+      const t = level / levels;
+      const radius = 0.26 * (1 - t * 0.48) + Math.sin(t * Math.PI) * 0.025;
+      for (let segment = 0; segment < segments; segment++) {
+        const angle = (segment / segments) * Math.PI * 2;
+        const variation = 1
+          + Math.sin(angle * 3 + seed * 1.7) * 0.12
+          + Math.cos(angle * 5 - seed * 0.9) * 0.055;
+        const leanX = Math.sin(seed + t * 2.2) * t * 0.09;
+        const leanZ = Math.cos(seed * 1.3 + t * 1.8) * t * 0.08;
+        const brokenTip = level === levels ? Math.sin(angle * 2 + seed) * 0.045 : 0;
+        positions.push(
+          Math.cos(angle) * radius * variation + leanX,
+          t + brokenTip,
+          Math.sin(angle) * radius * variation + leanZ,
+        );
+        surface.copy(stone).lerp(frost, smoothstep(0.52, 1, t) * 0.76);
+        const mottling = 0.94 + Math.sin(angle * 4 + seed + t * 11) * 0.045;
+        surface.multiplyScalar(mottling);
+        colors.push(surface.r, surface.g, surface.b);
+      }
+    }
+
+    for (let level = 0; level < levels; level++) {
+      for (let segment = 0; segment < segments; segment++) {
+        const next = (segment + 1) % segments;
+        const lower = level * segments + segment;
+        const lowerNext = level * segments + next;
+        const upper = (level + 1) * segments + segment;
+        const upperNext = (level + 1) * segments + next;
+        indices.push(lower, upper, lowerNext, lowerNext, upper, upperNext);
+      }
+    }
+    const topCenter = positions.length / 3;
+    positions.push(0, 0.94, 0);
+    colors.push(frost.r, frost.g, frost.b);
+    const lastRing = levels * segments;
+    for (let segment = 0; segment < segments; segment++) {
+      indices.push(lastRing + segment, topCenter, lastRing + (segment + 1) % segments);
+    }
+    const bottomCenter = positions.length / 3;
+    positions.push(0, 0, 0);
+    colors.push(stone.r, stone.g, stone.b);
+    for (let segment = 0; segment < segments; segment++) {
+      indices.push(segment, (segment + 1) % segments, bottomCenter);
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    return geometry;
   }
 
   private buildCave(): void {
@@ -1383,65 +2292,452 @@ export class WorldEnvironment {
   }
 
   private buildSanctuary(): void {
-    const stone = this.createArchitectureMaterial(0x656b69, 0.92);
-    const wornStone = this.createArchitectureMaterial(0x817966, 0.9);
-    const roof = this.createArchitectureMaterial(0x343b3c, 0.7, 0.18);
-    const platformY = this.getSurfaceHeight(0, 1) + 0.03;
-    this.addArchitectureMesh(new THREE.CylinderGeometry(17, 18, 0.12, 32), stone, 0, platformY, 1);
-    this.addArchitectureMesh(new THREE.CylinderGeometry(9.4, 9.8, 0.08, 32), wornStone, 0, platformY + 0.1, 1);
+    const stone = this.createArchitectureMaterial(0x666b69, 0.94);
+    const wornStone = this.createArchitectureMaterial(0x827966, 0.93);
+    const timber = this.createArchitectureMaterial(0x44382b, 0.88);
+    const iron = this.createArchitectureMaterial(0x343a3b, 0.64, 0.34);
+    const platformY = this.getSurfaceHeight(0, 1) + 0.04;
+    this.addArchitectureMesh(new THREE.CylinderGeometry(25, 26, 0.2, 96), stone, 0, platformY, 0);
+    this.addArchitectureMesh(new THREE.CylinderGeometry(16.8, 17.2, 0.08, 96), wornStone, 0, platformY + 0.14, 0);
 
-    for (const [x, z] of [[-13, -13], [13, -13], [-13, 14], [13, 14]]) {
-      const ground = this.getSurfaceHeight(x, z);
-      this.addArchitectureMesh(new THREE.CylinderGeometry(1.7, 2.2, 8, 12), stone, x, ground + 4, z);
-      this.addArchitectureMesh(new THREE.CylinderGeometry(0.35, 1.95, 2.7, 12), roof, x, ground + 9.25, z);
-      this.addArchitectureMesh(new THREE.BoxGeometry(1.25, 2.2, 0.12), roof, x, ground + 2.1, z + 1.77);
+    const floorRing = this.addArchitectureMesh(
+      new THREE.TorusGeometry(7.5, 0.16, 12, 96),
+      iron,
+      0,
+      platformY + 0.22,
+      2,
+    );
+    floorRing.rotation.x = -Math.PI / 2;
+    const centerRing = this.addArchitectureMesh(
+      new THREE.TorusGeometry(5.8, 0.1, 10, 80),
+      this.createArchitectureMaterial(0xa58a5b, 0.7, 0.48),
+      0,
+      platformY + 0.24,
+      2,
+    );
+    centerRing.rotation.x = -Math.PI / 2;
+
+    for (const z of [-21, -28, -35]) {
+      for (const x of [-12.5, 12.5]) {
+        const ground = this.getSurfaceHeight(x, z);
+        const shaft = this.addArchitectureMesh(
+          new THREE.CylinderGeometry(0.72, 0.95, 8.6, 24, 5),
+          stone,
+          x,
+          ground + 4.3,
+          z,
+        );
+        shaft.receiveShadow = true;
+        this.addArchitectureMesh(new THREE.BoxGeometry(2.2, 0.65, 2.2), wornStone, x, ground + 0.34, z);
+        this.addArchitectureMesh(new THREE.CylinderGeometry(1.05, 0.92, 0.65, 24), wornStone, x, ground + 8.6, z);
+        this.addArchitectureMesh(new THREE.BoxGeometry(2.35, 0.55, 2.35), stone, x, ground + 9.15, z);
+        for (const height of [1.1, 7.5]) {
+          this.addArchitectureMesh(new THREE.CylinderGeometry(0.9, 0.9, 0.22, 24), iron, x, ground + height, z);
+        }
+      }
     }
 
-    const portalColors = [0x9ac4ff, 0xef7945, 0x67b9d8];
-    for (const [index, x] of [-8, 0, 8].entries()) {
+    for (const z of [-22, -28, -34]) {
+      for (const side of [-1, 1]) {
+        this.addArchitectureMesh(
+          new THREE.BoxGeometry(0.46, 0.64, 18),
+          timber,
+          side * 7.2,
+          this.getSurfaceHeight(side * 7.2, z) + 11.4,
+          z,
+        ).rotation.z = side * 0.42;
+      }
+      this.addArchitectureMesh(new THREE.BoxGeometry(30, 0.58, 0.66), timber, 0, this.getSurfaceHeight(0, z) + 8.8, z);
+    }
+    const hallFloorY = this.getSurfaceHeight(0, -29) + 0.03;
+    this.addArchitectureMesh(new THREE.BoxGeometry(29, 0.18, 19), wornStone, 0, hallFloorY, -29);
+    for (const side of [-1, 1]) {
+      const roofPanel = this.addArchitectureMesh(
+        new THREE.BoxGeometry(17, 0.44, 21),
+        this.createArchitectureMaterial(0x353a38, 0.94),
+        side * 7.6,
+        this.getSurfaceHeight(side * 7.6, -29) + 11.3,
+        -29,
+      );
+      roofPanel.rotation.z = side * 0.42;
+    }
+
+    for (let step = 0; step < 4; step++) {
+      const width = 13 - step * 0.8;
+      this.addArchitectureMesh(
+        new THREE.BoxGeometry(width, 0.28, 0.78),
+        step % 2 === 0 ? wornStone : stone,
+        0,
+        platformY + 0.15 + step * 0.2,
+        -14.1 - step * 0.82,
+      );
+    }
+
+    const bannerCloth = new THREE.MeshStandardMaterial({
+      color: 0x5b352d,
+      roughness: 0.96,
+      side: THREE.DoubleSide,
+    });
+    this.materials.add(bannerCloth);
+    for (const x of [-8.7, 8.7]) {
+      this.addArchitectureMesh(new THREE.BoxGeometry(0.16, 2.6, 0.16), timber, x, platformY + 6.7, -18.52);
+      this.addArchitectureMesh(new THREE.BoxGeometry(2.1, 0.16, 0.16), iron, x, platformY + 8, -18.52);
+      const banner = new THREE.BufferGeometry();
+      banner.setAttribute('position', new THREE.Float32BufferAttribute([
+        x - 0.95, platformY + 7.9, -18.48,
+        x + 0.95, platformY + 7.9, -18.48,
+        x + 0.72, platformY + 4.8, -18.48,
+        x, platformY + 5.25, -18.48,
+        x - 0.72, platformY + 4.8, -18.48,
+      ], 3));
+      banner.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4]);
+      banner.computeVertexNormals();
+      this.geometries.add(banner);
+      const cloth = new THREE.Mesh(banner, bannerCloth);
+      cloth.castShadow = true;
+      this.scene.add(cloth);
+    }
+
+    const runeMaterial = new THREE.LineBasicMaterial({ color: 0x363936, transparent: true, opacity: 0.8 });
+    this.materials.add(runeMaterial);
+    for (const x of [-6.4, 6.4]) {
+      const rune = new THREE.BufferGeometry();
+      rune.setAttribute('position', new THREE.Float32BufferAttribute([
+        x - 0.24, 3.1, -18.53, x + 0.24, 3.6, -18.53,
+        x + 0.24, 3.6, -18.53, x - 0.24, 4.1, -18.53,
+        x - 0.24, 4.1, -18.53, x + 0.24, 4.6, -18.53,
+        x + 0.24, 3.6, -18.53, x - 0.24, 3.6, -18.53,
+      ], 3));
+      this.geometries.add(rune);
+      this.scene.add(new THREE.LineSegments(rune, runeMaterial));
+    }
+
+    const portalColors = [0x8dbff4, 0xb9c2c2, 0x78b8cf, 0xff673a];
+    for (const [index, x] of [-8, 0, 8, 15].entries()) {
       const z = -5;
       const ground = this.getSurfaceHeight(x, z);
-      this.addArchitectureMesh(new THREE.BoxGeometry(0.46, 3.2, 0.52), wornStone, x - 1.55, ground + 1.6, z);
-      this.addArchitectureMesh(new THREE.BoxGeometry(0.46, 3.2, 0.52), wornStone, x + 1.55, ground + 1.6, z);
-      this.addArchitectureMesh(new THREE.BoxGeometry(3.55, 0.48, 0.6), stone, x, ground + 3.25, z);
+      const frameMaterial = new THREE.MeshStandardMaterial({
+        color: portalColors[index],
+        emissive: portalColors[index],
+        emissiveIntensity: index === 1 ? 0.68 : 1.12,
+        roughness: 0.5,
+        metalness: 0.22,
+        transparent: true,
+        opacity: 0.88,
+      });
+      this.materials.add(frameMaterial);
       const frame = this.addArchitectureMesh(
-        new THREE.TorusGeometry(1.05, 0.075, 10, 36),
-        new THREE.MeshStandardMaterial({
-          color: portalColors[index],
-          emissive: portalColors[index],
-          emissiveIntensity: 1.25,
-          roughness: 0.36,
-          metalness: 0.24,
-          transparent: true,
-          opacity: 0.88,
-        }),
+        new THREE.TorusGeometry(1.15, 0.085, 12, 48),
+        frameMaterial,
+        x,
+        ground + 1.55,
+        z - 0.06,
+      );
+      const halo = this.addArchitectureMesh(
+        new THREE.TorusGeometry(1.48, 0.025, 6, 48),
+        frameMaterial,
         x,
         ground + 1.55,
         z - 0.08,
       );
-      this.materials.add(frame.material);
+      frame.castShadow = false;
+      halo.castShadow = false;
     }
 
-    const hallGround = this.getSurfaceHeight(0, -23);
-    this.addArchitectureMesh(new THREE.BoxGeometry(16, 9, 2.2), stone, 0, hallGround + 4.5, -24);
-    this.addArchitectureMesh(new THREE.BoxGeometry(18, 1.4, 3.2), roof, 0, hallGround + 9.5, -24);
-    for (const x of [-5.2, 0, 5.2]) {
-      this.addArchitectureMesh(new THREE.BoxGeometry(1.05, 5.2, 0.3), roof, x, hallGround + 3.5, -22.85);
+    this.addBrazier(-20, -7, 0x9cc8f4);
+    this.addBrazier(22, -7, 0xff7142);
+    this.addBrazier(-9, -17.5, 0xffb76b);
+    this.addBrazier(9, -17.5, 0xffb76b);
+    const coolFill = new THREE.PointLight(0x9fc9e3, 0.72, 27, 2);
+    coolFill.position.set(0, 7, -31);
+    this.scene.add(coolFill);
+
+    void this.buildSanctuaryAssets(platformY);
+  }
+
+  private async buildSanctuaryAssets(platformY: number): Promise<void> {
+    const [fort, door, firePit] = await Promise.all([
+      this.assets.loadModel(
+        'assets/environment/architecture/modular_fort_01/modular_fort_01_1k.gltf',
+        () => new THREE.Group(),
+      ),
+      this.assets.loadModel(
+        'assets/environment/architecture/large_castle_door/large_castle_door_1k.gltf',
+        () => new THREE.Group(),
+      ),
+      this.assets.loadModel(
+        'assets/environment/architecture/stone_fire_pit/stone_fire_pit_1k.gltf',
+        () => new THREE.Group(),
+      ),
+    ]);
+    if (this.disposed) {
+      this.assets.releaseModel(fort.scene);
+      this.assets.releaseModel(door.scene);
+      this.assets.releaseModel(firePit.scene);
+      return;
+    }
+
+    const parts = new Map(fort.scene.children.map((part) => [part.name, part]));
+    const requiredParts = [
+      'modular_fort_01_wall_thin_gate_01',
+      'modular_fort_01_wall_thin_straight_01',
+      'modular_fort_01_wall_thin_straight_02',
+      'modular_fort_01_wall_thick_straight_01',
+      'modular_fort_01_wall_thick_straight_02',
+      'modular_fort_01_wall_thick_end_01',
+      'modular_fort_01_wall_thick_end_02',
+      'modular_fort_01_tower_round',
+    ];
+    let hasFortress = false;
+    let hasFortMeshes = false;
+    fort.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh) hasFortMeshes = true;
+    });
+    if (!hasFortMeshes || requiredParts.some((name) => !parts.has(name))) {
+      console.error('Grand Sanctuary fort model is incomplete; the assembled sanctuary frame remains in place.');
+      this.assets.releaseModel(fort.scene);
+    } else {
+      fort.scene.clear();
+      const addPart = (name: string, x: number, y: number, z: number, rotationY = 0): THREE.Object3D | null => {
+        const source = parts.get(name);
+        if (!source) return null;
+        const part = source.clone(true);
+        part.position.set(x, y, z);
+        part.rotation.set(0, rotationY, 0);
+        part.traverse((object) => {
+          if (object instanceof THREE.Mesh) {
+            object.castShadow = true;
+            object.receiveShadow = true;
+          }
+        });
+        fort.scene.add(part);
+        return part;
+      };
+
+      const rearWallZ = -37.3;
+      for (const [index, x] of [-17, 14.45].entries()) {
+        addPart(
+          index === 0
+            ? 'modular_fort_01_wall_thin_straight_01'
+            : 'modular_fort_01_wall_thin_straight_02',
+          x,
+          this.getSurfaceHeight(x, rearWallZ),
+          rearWallZ,
+        );
+      }
+      for (const x of [-14.56, 0]) {
+        addPart(
+          x < 0
+            ? 'modular_fort_01_wall_thick_straight_01'
+            : 'modular_fort_01_wall_thick_straight_02',
+          x,
+          this.getSurfaceHeight(x, rearWallZ),
+          rearWallZ,
+          Math.PI / 2,
+        );
+      }
+      for (const [name, x] of [
+        ['modular_fort_01_wall_thin_straight_04', -15],
+        ['modular_fort_01_wall_thin_straight_03', 7.6],
+        ['modular_fort_01_wall_thick_end_01', -7.6],
+        ['modular_fort_01_wall_thick_end_02', 2.75],
+      ] as const) {
+        addPart(name, x, this.getSurfaceHeight(x, -18.7), -18.7, Math.PI / 2);
+      }
+
+      for (const x of [-8, 0, 8, 15]) {
+        const z = -5;
+        addPart(
+          'modular_fort_01_wall_thin_gate_01',
+          x - 3.7,
+          this.getSurfaceHeight(x, z),
+          z - 1.35,
+          Math.PI / 2,
+        );
+      }
+      addPart(
+        'modular_fort_01_wall_thin_gate_01',
+        -3.7,
+        this.getSurfaceHeight(0, -18.7),
+        -18.7,
+        Math.PI / 2,
+      );
+
+      const tower = parts.get('modular_fort_01_tower_round');
+      if (tower) {
+        for (const x of [-23.8, 23.8]) {
+          const part = tower.clone(true);
+          const z = -30;
+          part.position.set(x, this.getSurfaceHeight(x, z), z);
+          part.traverse((object) => {
+            if (object instanceof THREE.Mesh) {
+              object.castShadow = true;
+              object.receiveShadow = true;
+            }
+          });
+          fort.scene.add(part);
+        }
+      }
+      this.scene.add(fort.scene);
+      this.loadedModels.push(fort.scene);
+      hasFortress = true;
+      this.addCollider(
+        -15.7,
+        this.getSurfaceHeight(-15.7, -29.9) + 4.3,
+        -29.9,
+        2.6,
+        8.6,
+        14.8,
+      );
+      this.addCollider(
+        15.7,
+        this.getSurfaceHeight(15.7, -29.9) + 4.3,
+        -29.9,
+        2.6,
+        8.6,
+        14.8,
+      );
+      this.addCollider(
+        0,
+        this.getSurfaceHeight(0, -39.4) + 4.3,
+        -39.4,
+        29.2,
+        8.6,
+        4.2,
+      );
+      for (const x of [-11.3, 11.3]) {
+        this.addCollider(
+          x,
+          this.getSurfaceHeight(x, -19.98) + 4.3,
+          -19.98,
+          7.4,
+          8.6,
+          2.55,
+        );
+      }
+      for (const x of [-5.2, 5.2]) {
+        this.addCollider(
+          x,
+          this.getSurfaceHeight(x, -20.8) + 3.9,
+          -20.8,
+          4.85,
+          7.8,
+          4.2,
+        );
+      }
+      this.physics.updateSceneQueries();
+    }
+
+    let hasDoorMeshes = false;
+    door.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh) hasDoorMeshes = true;
+    });
+    if (hasDoorMeshes && hasFortress) {
+      door.scene.scale.setScalar(1.65);
+      door.scene.position.set(0, this.getSurfaceHeight(0, -18.7), -18.5);
+      const left = door.scene.getObjectByName('large_castle_door_left');
+      const right = door.scene.getObjectByName('large_castle_door_right');
+      if (left) left.rotation.y = -1.05;
+      if (right) right.rotation.y = 1.05;
+      door.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = true;
+          object.receiveShadow = true;
+        }
+      });
+      this.scene.add(door.scene);
+      this.loadedModels.push(door.scene);
+    } else if (!hasDoorMeshes) {
+      console.error('Grand Sanctuary door model contains no renderable meshes.');
+      this.assets.releaseModel(door.scene);
+    } else {
+      console.error('Grand Sanctuary door model was skipped because its fort structure is unavailable.');
+      this.assets.releaseModel(door.scene);
+    }
+
+    let hasFirePitMeshes = false;
+    firePit.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh) hasFirePitMeshes = true;
+    });
+    if (hasFirePitMeshes) {
+      firePit.scene.scale.setScalar(3.3);
+      firePit.scene.position.set(0, platformY + 0.65, 2);
+      firePit.scene.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = true;
+          object.receiveShadow = true;
+        }
+      });
+      this.scene.add(firePit.scene);
+      this.loadedModels.push(firePit.scene);
+      const fireOuter = new THREE.MeshStandardMaterial({
+        color: 0xd9511d,
+        emissive: 0xb93810,
+        emissiveIntensity: 2.2,
+        roughness: 0.8,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false,
+      });
+      const fireCore = new THREE.MeshStandardMaterial({
+        color: 0xffca72,
+        emissive: 0xff7a20,
+        emissiveIntensity: 2.8,
+        roughness: 0.7,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      });
+      this.materials.add(fireOuter);
+      this.materials.add(fireCore);
+      for (const [index, offset] of [-0.38, 0, 0.38].entries()) {
+        const flame = this.addArchitectureMesh(
+          new THREE.ConeGeometry(index === 1 ? 0.34 : 0.26, index === 1 ? 1.35 : 0.95, 14, 3),
+          fireOuter,
+          offset,
+          platformY + (index === 1 ? 1.55 : 1.38),
+          2 + (index % 2) * 0.12,
+        );
+        flame.castShadow = false;
+        const core = this.addArchitectureMesh(
+          new THREE.ConeGeometry(index === 1 ? 0.18 : 0.14, index === 1 ? 0.8 : 0.58, 12, 2),
+          fireCore,
+          offset,
+          platformY + (index === 1 ? 1.38 : 1.25),
+          2 + (index % 2) * 0.12,
+        );
+        core.castShadow = false;
+      }
+      const fireGlow = new THREE.PointLight(0xff9a53, 1.45, 17, 2);
+      fireGlow.position.set(0, platformY + 2.1, 2);
+      this.scene.add(fireGlow);
+      this.brazierLights.push(fireGlow);
+    } else {
+      console.error('Grand Sanctuary fire pit model contains no renderable meshes.');
+      this.assets.releaseModel(firePit.scene);
     }
   }
 
   private buildAshenSanctuary(): void {
-    const basalt = this.createArchitectureMaterial(0x292a2b, 0.93, 0.12);
-    const cutStone = this.createArchitectureMaterial(0x484441, 0.86, 0.18);
-    const lava = this.createArchitectureMaterial(0xff6a24, 0.32, 0.08);
-    lava.emissive.set(0xff3d12);
-    lava.emissiveIntensity = 2.1;
+    const basalt = this.createArchitectureMaterial(this.isCinderFloor ? 0x292a2b : 0x343b3d, 0.93, 0.12);
+    const cutStone = this.createArchitectureMaterial(this.isCinderFloor ? 0x484441 : 0x555d5f, 0.86, 0.18);
+    const lava = this.isCinderFloor
+      ? this.createArchitectureMaterial(0xff6a24, 0.32, 0.08)
+      : null;
+    if (lava) {
+      lava.emissive.set(0xff3d12);
+      lava.emissiveIntensity = 2.1;
+      this.lavaMaterial = lava;
+    }
     for (const x of [-15, -10, 10, 15]) {
       const z = -13 - (Math.abs(x) > 12 ? 7 : 0);
       const ground = this.getSurfaceHeight(x, z);
       this.addArchitectureMesh(new THREE.CylinderGeometry(0.7, 1.3, 5.6, 8), basalt, x, ground + 2.8, z);
       this.addArchitectureMesh(new THREE.BoxGeometry(2.2, 0.42, 2.2), cutStone, x, ground + 5.65, z);
     }
+    const brazierColor = this.isCinderFloor ? 0xff6330 : 0x8db5c2;
+    this.addBrazier(-13, -16, brazierColor);
+    this.addBrazier(13, -16, brazierColor);
     this.addArchitectureMesh(
       new THREE.CylinderGeometry(12, 13, 0.14, 32),
       basalt,
@@ -1449,34 +2745,120 @@ export class WorldEnvironment {
       this.getSurfaceHeight(0, -18) + 0.05,
       -18,
     );
-    const lavaCurves = [
-      [[-24, 0, 7], [-17, 0, 4], [-13, 0, -4], [-11, 0, -16]],
-      [[24, 0, 7], [17, 0, 4], [13, 0, -4], [11, 0, -16]],
-    ];
-    for (const points of lavaCurves) {
-      const curve = new THREE.CatmullRomCurve3(points.map(([x, , z]) =>
-        new THREE.Vector3(x, this.getSurfaceHeight(x, z) + 0.16, z),
-      ));
-      this.addArchitectureMesh(new THREE.TubeGeometry(curve, 56, 0.72, 10, false), lava, 0, 0, 0);
+    if (lava) {
+      const lavaCurves = [
+        [[-24, 0, 7], [-17, 0, 4], [-13, 0, -4], [-11, 0, -16]],
+        [[24, 0, 7], [17, 0, 4], [13, 0, -4], [11, 0, -16]],
+      ];
+      for (const points of lavaCurves) {
+        const curve = new THREE.CatmullRomCurve3(points.map(([x, , z]) =>
+          new THREE.Vector3(x, this.getSurfaceHeight(x, z) + 0.16, z),
+        ));
+        this.addArchitectureMesh(new THREE.TubeGeometry(curve, 56, 0.72, 10, false), lava, 0, 0, 0);
+      }
+    } else {
+      for (const [x, z, height, lean] of [
+        [-11, -25, 7.2, -0.07],
+        [11, -25, 6.1, 0.06],
+        [-11, -8, 4.8, 0.1],
+        [11, -8, 5.5, -0.08],
+      ]) {
+        const ground = this.getSurfaceHeight(x, z);
+        const obelisk = this.addArchitectureMesh(
+          new THREE.BoxGeometry(1.15, height, 1.05),
+          cutStone,
+          x,
+          ground + height / 2,
+          z,
+        );
+        obelisk.rotation.z = lean;
+        this.addArchitectureMesh(
+          new THREE.BoxGeometry(1.45, 0.34, 1.35),
+          basalt,
+          x,
+          ground + height + 0.08,
+          z,
+        );
+        this.addCollider(x, ground + height / 2 + 0.08, z, 1.45, height + 0.34, 1.35);
+      }
+      const brokenArch = this.addArchitectureMesh(
+        new THREE.TorusGeometry(4.4, 0.42, 8, 28, Math.PI * 0.82),
+        cutStone,
+        0,
+        this.getSurfaceHeight(0, -29) + 4.6,
+        -29,
+      );
+      brokenArch.rotation.z = Math.PI;
     }
+    this.buildAshPlumes();
     this.addReturnPortal();
+  }
+
+  private buildAshPlumes(): void {
+    const random = randomGenerator(48193);
+    const count = 72;
+    const positions = new Float32Array(count * 3);
+    for (let index = 0; index < count; index++) {
+      const side = index % 2 === 0 ? -1 : 1;
+      const x = side * (11 + random() * 9);
+      const z = -17 + random() * 21;
+      positions[index * 3] = x;
+      positions[index * 3 + 1] = this.getSurfaceHeight(x, z) + 1 + random() * 8;
+      positions[index * 3 + 2] = z;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.geometries.add(geometry);
+    const material = new THREE.PointsMaterial({
+      color: this.isCinderFloor ? 0x51423d : 0x879195,
+      map: this.cloudTexture,
+      size: this.isCinderFloor ? 2.2 : 1.7,
+      transparent: true,
+      opacity: this.isCinderFloor ? 0.22 : 0.15,
+      sizeAttenuation: true,
+      depthWrite: false,
+    });
+    this.materials.add(material);
+    this.smokeParticles = new THREE.Points(geometry, material);
+    this.smokeParticles.frustumCulled = false;
+    this.scene.add(this.smokeParticles);
   }
 
   private buildDragonThrone(): void {
     const fortressStone = this.createArchitectureMaterial(0x4b5051, 0.9, 0.12);
     const iron = this.createArchitectureMaterial(0x272d30, 0.55, 0.72);
+    const bridgeDeckY = this.getSurfaceHeight(0, -13) + 0.04;
     this.addArchitectureMesh(
       new THREE.BoxGeometry(10, 0.12, 39),
       fortressStone,
       0,
-      this.getSurfaceHeight(0, -13) + 0.04,
+      bridgeDeckY,
       -12,
     );
     for (const x of [-5.25, 5.25]) {
       for (let z = 5; z >= -30; z -= 5) {
         const ground = this.getSurfaceHeight(x, z);
         this.addArchitectureMesh(new THREE.BoxGeometry(0.55, 1.4, 0.62), iron, x, ground + 0.7, z);
+        if (z > -30) {
+          this.addArchitectureMesh(
+            new THREE.BoxGeometry(0.38, 0.72, 4.25),
+            fortressStone,
+            x,
+            ground + 0.52,
+            z - 2.5,
+          );
+        }
       }
+    }
+    for (const z of [-8, -23]) {
+      const arch = this.addArchitectureMesh(
+        new THREE.TorusGeometry(4.3, 0.34, 8, 28, Math.PI),
+        fortressStone,
+        0,
+        bridgeDeckY - 3.8,
+        z,
+      );
+      arch.castShadow = true;
     }
     for (const [x, z] of [[-12, -28], [12, -28]]) {
       const ground = this.getSurfaceHeight(x, z);
@@ -1484,6 +2866,8 @@ export class WorldEnvironment {
       this.addArchitectureMesh(new THREE.ConeGeometry(3.3, 5.2, 8), iron, x, ground + 15.5, z);
       this.addArchitectureMesh(new THREE.BoxGeometry(5.5, 0.8, 6), iron, x, ground + 13.2, z);
     }
+    this.addBrazier(-7.5, -12, 0x9bc7df);
+    this.addBrazier(7.5, -12, 0x9bc7df);
     const gateGround = this.getSurfaceHeight(0, -33);
     this.addArchitectureMesh(new THREE.BoxGeometry(18, 10, 2), fortressStone, 0, gateGround + 5, -33);
     this.addArchitectureMesh(new THREE.BoxGeometry(20, 1.2, 3), iron, 0, gateGround + 10.4, -33);
@@ -1493,7 +2877,7 @@ export class WorldEnvironment {
 
   private addReturnPortal(): void {
     const x = 0;
-    const z = 7;
+    const z = 24;
     const ground = this.getSurfaceHeight(x, z);
     const portal = this.addArchitectureMesh(
       new THREE.TorusGeometry(1.25, 0.09, 10, 40),
@@ -1511,16 +2895,43 @@ export class WorldEnvironment {
     this.materials.add(portal.material);
   }
 
+  private addBrazier(x: number, z: number, flameColor: number): void {
+    const ground = this.getSurfaceHeight(x, z);
+    const iron = this.createArchitectureMaterial(0x292e30, 0.52, 0.72);
+    const stone = this.createArchitectureMaterial(0x555452, 0.9, 0.08);
+    const flameMaterial = new THREE.MeshStandardMaterial({
+      color: flameColor,
+      emissive: flameColor,
+      emissiveIntensity: 1.7,
+      roughness: 0.48,
+      metalness: 0.04,
+    });
+    const coreMaterial = new THREE.MeshBasicMaterial({ color: 0xffe6ad });
+    this.materials.add(flameMaterial);
+    this.materials.add(coreMaterial);
+
+    this.addArchitectureMesh(new THREE.BoxGeometry(0.92, 0.22, 0.92), stone, x, ground + 0.11, z);
+    this.addArchitectureMesh(new THREE.CylinderGeometry(0.29, 0.4, 1.1, 8), iron, x, ground + 0.76, z);
+    this.addArchitectureMesh(new THREE.CylinderGeometry(0.53, 0.34, 0.28, 8), iron, x, ground + 1.35, z);
+    this.addArchitectureMesh(new THREE.ConeGeometry(0.27, 0.78, 7), flameMaterial, x, ground + 1.82, z);
+    this.addArchitectureMesh(new THREE.ConeGeometry(0.13, 0.46, 6), coreMaterial, x, ground + 1.74, z);
+
+    const light = new THREE.PointLight(flameColor, 1.1, 13, 2);
+    light.position.set(x, ground + 1.95, z);
+    this.scene.add(light);
+    this.brazierLights.push(light);
+  }
+
   private buildLighting(): void {
-    const skyColor = this.location === 'floor2' ? 0x9c7566 : this.location === 'floor3' ? 0xa2b4c0 : 0xc8dcf5;
-    const groundColor = this.location === 'floor2' ? 0x302a29 : this.location === 'floor3' ? 0x3e454b : 0x493a36;
+    const skyColor = this.isCinderFloor ? 0x9c7566 : this.location === 'floor2' ? 0xa2adb0 : this.location === 'floor3' ? 0xa2b4c0 : 0xc8dcf5;
+    const groundColor = this.isCinderFloor ? 0x302a29 : this.location === 'floor2' ? 0x333a3d : this.location === 'floor3' ? 0x3e454b : 0x493a36;
     this.hemisphere = new THREE.HemisphereLight(
       skyColor,
       groundColor,
       this.graphics.hemisphereLightIntensity,
     );
     this.scene.add(this.hemisphere);
-    const sunlight = this.location === 'floor2' ? 0xff8a4b : this.location === 'floor3' ? 0xc5d8e6 : 0xffd5a1;
+    const sunlight = this.isCinderFloor ? 0xff8a4b : this.location === 'floor2' ? 0xb7c4c6 : this.location === 'floor3' ? 0xc5d8e6 : 0xffd5a1;
     this.sun = new THREE.DirectionalLight(sunlight, this.graphics.directionalLightIntensity);
     this.sun.position.set(-28, 52, 25);
     this.sun.castShadow = this.graphics.shadows;
@@ -1551,10 +2962,18 @@ export class WorldEnvironment {
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     this.geometries.add(geometry);
     const material = new THREE.PointsMaterial({
-      color: this.location === 'floor2' ? 0x97766a : this.location === 'floor3' ? 0xc9d2d8 : 0xdce9f1,
-      size: this.location === 'floor2' ? 0.09 : 0.12,
+      color: this.isCinderFloor
+        ? 0xff8750
+        : this.location === 'floor2'
+          ? 0xb6c0c1
+        : this.location === 'floor3'
+          ? 0xd8e4ed
+          : this.location === 'hub'
+            ? 0xe6d7a7
+            : 0xdce9f1,
+      size: this.isCinderFloor ? 0.08 : this.location === 'hub' ? 0.07 : 0.12,
       transparent: true,
-      opacity: this.location === 'floor2' ? 0.3 : 0.42,
+      opacity: this.isCinderFloor ? 0.58 : this.location === 'floor2' ? 0.32 : this.location === 'hub' ? 0.24 : 0.42,
       sizeAttenuation: true,
       depthWrite: false,
     });
@@ -1571,12 +2990,41 @@ export class WorldEnvironment {
     width: number,
     height: number,
     depth: number,
+    rotationY = 0,
+    label = 'WorldEnvironment obstacle',
   ): void {
     const body = this.physics.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed().setTranslation(x, y, z),
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(x, y, z)
+        .setRotation({
+          x: 0,
+          y: Math.sin(rotationY / 2),
+          z: 0,
+          w: Math.cos(rotationY / 2),
+        }),
     );
+    body.userData = { kind: 'environment', label };
     this.physics.createCollider(
       RAPIER.ColliderDesc.cuboid(width / 2, height / 2, depth / 2),
+      body,
+    );
+    this.colliders.push(body);
+  }
+
+  private addCylinderCollider(
+    x: number,
+    ground: number,
+    z: number,
+    height: number,
+    radius: number,
+    label = 'WorldEnvironment cylinder obstacle',
+  ): void {
+    const body = this.physics.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(x, ground + height / 2, z),
+    );
+    body.userData = { kind: 'environment', label };
+    this.physics.createCollider(
+      RAPIER.ColliderDesc.cylinder(height / 2, radius),
       body,
     );
     this.colliders.push(body);
@@ -1586,6 +3034,7 @@ export class WorldEnvironment {
     const body = this.physics.createRigidBody(
       RAPIER.RigidBodyDesc.fixed().setTranslation(x, ground + 1.45 * scale, z),
     );
+    body.userData = { kind: 'environment', label: 'Forest trunk' };
     this.physics.createCollider(
       RAPIER.ColliderDesc.cylinder(1.45 * scale, 0.24 * scale),
       body,
@@ -1630,6 +3079,8 @@ export class WorldEnvironment {
   dispose(): void {
     this.disposed = true;
     this.audio.dispose();
+    for (const model of this.loadedModels) this.assets.releaseModel(model);
+    this.loadedModels.length = 0;
     for (const body of this.colliders) this.physics.removeRigidBody(body);
     for (const geometry of this.geometries) geometry.dispose();
     for (const material of this.materials) material.dispose();
@@ -1643,5 +3094,7 @@ export class WorldEnvironment {
     this.textures.clear();
     this.curvePoints.clear();
     this.windUniforms.length = 0;
+    this.waterTimeUniforms.length = 0;
+    this.brazierLights.length = 0;
   }
 }

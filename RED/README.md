@@ -1,118 +1,183 @@
-# RED — Realm of Eternal Dragons
+# RED
 
-**The Forgotten Valley** is the first playable milestone: a procedural, single-player 3D fantasy exploration prototype built with TypeScript, Three.js, Vite, and Rapier 3D.
+## Getting started
 
-## Run locally
+Requires Node.js and npm.
 
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. Production output is generated in `dist`:
+Open the local URL printed by Vite. To create a production build, run:
 
 ```sh
 npm run build
-npm run preview
 ```
 
-## Controls
+To serve the production build locally, run `npm run preview` after building.
 
-### Keyboard and mouse
+## Mobile controls implementation notes
 
-- **WASD** — move; **hold and drag the mouse** — look around
-- **Shift** — sprint; **Space** — jump; **B** — block
-- **Click** — sword attack; **E** — interact/tame a weakened wolf
-- **V** — switch first-/third-person camera
-- **Q** — summon or dismiss Spirit of the Wolf
-- **I** — inventory
+### Files changed
 
-### Touch screens
+- `src/ui/UI.ts` — class-aware mobile actions, held-button cleanup, and persisted control settings.
+- `src/core/InputManager.ts` — joystick resizing/orientation cleanup while keeping movement in the existing input path.
+- `src/game/Game.ts` — exposes existing action cooldown/readiness state to the HUD.
+- `src/player/Player.ts` — exposes dodge recovery and equips the Mage's configured staff after its rig loads.
+- `src/styles.css` — landscape-first touch layout, safe-area spacing, portrait hint, and responsive fantasy control styling.
+- `README.md` — setup and test notes.
 
-Use the on-screen joystick and action buttons. Drag anywhere outside the controls to look around. The camera, jump, block, attack, interact, spirit, and sprint actions are available from the touch HUD.
+### Emulated checks
 
-## What is playable
+Tested with Playwright Chromium touch emulation (not physical devices) at:
 
-- A locally generated, seeded wilderness with rolling, collision-matched hills, blended procedural ground textures, winding footpaths, clustered instanced forests, a river, Elderwatch Ruins, Mossfall Cave, and the abandoned Ashen Camp.
-- Wind-swaying trees and ground cover, distant atmospheric fog, soft particles, daylight color shifts, and generated ambient wind and bird calls.
-- Third- and first-person cameras driving the same Rapier character controller.
-- A visible first-person sword and armored arm, with a shaped steel blade, detailed hilt, and animated idle/attack motion.
-- Four starting races with distinct base attributes.
-- Wolves that pursue and attack, deer that flee, and territorial bears that telegraph attacks.
-- A timed three-hit sword combo with visible hit feedback and knockback, alongside blocking, health/death/respawn, creature loot, XP, levels, a basic inventory, wolf taming/following, and a timed spectral wolf ability.
-- A safe hub and three saved floor portals. Defeating the Ancient Wolf, Eternal Phoenix, and Eternal Dragon unlocks the next floor, awards a boss reward, and returns the player to the hub.
-- Boss health bars, attack telegraphs, two combat phases, and functional movement/attacks. The assigned Direwolf and Ashfen Dragon models are rigged but have no clips; the optimized Phoenix has no skeleton or clips. Their boss HUD explicitly reports the imported visual's animation state; no authored animation is implied.
-- IndexedDB local saves for character progression, inventory, equipment, companions, and discovered landmarks.
+- 640 × 360 — compact phone landscape
+- 844 × 390 — phone landscape
+- 932 × 430 — wide phone landscape
+- 1024 × 768 — tablet landscape
+- 390 × 844 — portrait, then rotated back to landscape without reloading
 
-Character and common wildlife visuals use source-authored procedural models. Gloom Stalker and Hollow Warden use downloaded models with embedded clips. Boss combat uses downloaded GLB visuals where available, but the Direwolf and Dragon remain in static poses and the Phoenix uses a rigid whole-model hover without wing animation. Imported boss models have not yet been visually accepted in the live game. There is no equipment management, detailed quest system, multiplayer, or finished dungeon content. The spirit ability is combat-ready but has no separate progression UI yet.
+The emulated checks verified visible controls and non-overlapping touch targets, responsive rotation, simultaneous joystick/action input and joystick recentering, one-tap attack dispatch, held-block release on focus loss, persisted settings, Mage spell casting (mana spent), the Knight ultimate appearing after equipping its required weapon, and hidden touch controls in a desktop mouse viewport.
 
-## GitHub Pages
+### Remaining limitations
 
-The Vite `base: './'` setting makes generated asset URLs relative, including under this project's Pages path: `https://taydavis1990-droid.github.io/Red/`. The repository-root workflow at `.github/workflows/deploy-pages.yml` builds this app from `RED/` and deploys it to GitHub Pages on pushes to `main`.
+- Physical touch hardware and real notch/gesture safe-area insets were unavailable. Safe-area CSS is applied, but device-specific inset behavior still needs physical-device verification.
+- Ranger, Assassin, and Paladin remain unavailable in character selection because their combat kits are not implemented. Their requested class-specific actions are therefore not exposed.
+- Dwarf is a race using the existing Knight combat kit, not a separate class. Axe labels appear when a Dwarf equips an axe; no new combat ability is added.
+- Mage currently has one implemented arcane bolt, so there is no spell-selection control. Ranged aiming, bow draw/release, and arrow selection are not implemented.
 
-## Architecture
+## Gameplay attachment and companion fixes
 
-```text
-src/
-  core/       input, procedural assets, save storage, shared game types
-  creatures/  creature models, AI, combat and companion/spirit behavior
-  game/       application setup and game loop
-  player/     player controller and switchable camera
-  ui/         character selection, HUD, inventory, touch controls
-  world/      procedural Forgotten Valley terrain, instanced scenery, atmosphere, and physics
-```
+### Files changed
 
-Saves use IndexedDB database `red-forgotten-valley`, store `saves`, and record version `2`. Version-1 character saves migrate to the Eternal Sanctuary with Floor 1 unlocked; new characters begin there as well. Keep version-specific migrations in `src/core/SaveManager.ts` when the persisted data shape changes.
+- `src/player/WeaponMount.ts` — replaces the generic bounds-centered weapon transform with a grip-origin mount and a real grip-to-tip blade axis.
+- `src/player/Player.ts` — resolves the Knight to `hand_R`, Dwarf to `RightHand`, and Mage to `ElfWeaponSocket`; clears and sequences weapon loads, prevents duplicate/replaced models, and rotates the player toward movement.
+- `src/game/Game.ts` — passes the player-facing yaw into the companion system.
+- `src/creatures/Creature.ts` — adds a dedicated companion-follow target, distance-based walk/run/catch-up movement, and an explicit sane teleport fallback.
+- `src/creatures/CreatureSystem.ts` — calculates a right-side, slightly behind-player follow offset in world space and supplies it to the tamed wolf.
 
-## Graphics and asset foundation
+### Root causes fixed
 
-The renderer automatically selects a device-aware graphics profile and offers Low, Medium, High, and Ultra quality in Settings. Runtime quality changes update render pixel ratio, shadows, shadow-map size, lighting, and texture anisotropy; antialiasing is selected at startup because WebGL context attributes cannot be changed after renderer creation. The asset manager in `src/core/AssetManager.ts` supports lazily loaded GLB/glTF models, animation clips, cached textures, and PBR base-color, normal, roughness, metallic, and ambient-occlusion maps (AO maps require UV2 coordinates). Failed model loads are reported and use the required caller-provided procedural fallback; failed material maps are reported and omitted so the base material still renders. Cached resources are shared and owned by the manager; `Game.dispose()` releases them.
+The sword was being mounted with a generic world-oriented transform and was not cleared consistently at the beginning of re-equips. This could leave stale or duplicate weapon roots while the procedural and imported Knight rigs swapped asynchronously. The mount also used a fixed grip offset instead of placing the modeled grip directly at the selected animated socket.
 
-Place static files in `public/assets/` and pass paths relative to that directory, such as `assets/characters/example.glb`, so they resolve beneath the GitHub Pages project path. Register each shipped asset's source, original author, license, original download URL, and file location in [public/assets/ASSET_MANIFEST.md](public/assets/ASSET_MANIFEST.md). The terrain currently uses Poly Haven's CC0 Forest Ground 04 diffuse, normal, and roughness maps. The player and common wolf/deer/bear visuals remain the existing source-authored rigs. The downloaded Direwolf, optimized Phoenix, and Ashfen Dragon are wired as local boss visuals; Gloom Stalker and Hollow Warden are regular enemies with embedded clips. These downloaded assets are not registered in the release manifest.
+The companion was following the player's exact collider position and separating/catch-up logic was split across an unconditional translation and the normal creature AI update. This could place the wolf in the player's center, fight the physics controller, or look inconsistent during movement. The companion now receives one player-facing world-space follow target beside and behind the player, moves with delta-frame-scaled speed, rotates toward that target, and only uses a distant rescue teleport at an extreme separation.
 
-Use the [Blender asset pipeline](docs/ASSET_PIPELINE.md) and its inspection/export scripts for reproducible character and creature intake. User-provided assets may be used for local technical previews without making license verification a blocker. Before registering an asset for gameplay or shipping it, review its source/license, rendered appearance, rig, materials, and exported GLB.
+### Local verification
 
-## Local monster model preview
+`npm run build` passes. Browser verification was performed with Playwright Chromium touch emulation at 844×390 and 640×360. Evidence captures were taken for standing, walking, and the equipped Buster Sword; the Knight showed no runtime weapon socket errors after the socket correction. Knight movement and companion state updates were exercised, and the companion remained separate while following. Mage staff casting was retested after the attachment change.
 
-Start Vite from this directory with `npm run dev`, then open
-`http://localhost:5173/monster-preview.html` (use the port printed by Vite if it
-chooses a different one). The preview page loads the Ancient Wolf
-(`marsh-direwolf.glb`), an optimized Phoenix preview derived from `phoenix.glb`,
-and Ashfen Dragon (`ashfen-dragon.glb`) from
-`public/assets/monsters/bosses/`.
+Additional browser checks verified:
 
-The page reports measured bounds, applied preview scale/yaw, triangles, meshes,
-skeletons, materials, texture maps, and embedded animation clips. The Phoenix
-preview uses a 100k-triangle, 1024px-texture derivative; the original
-`phoenix.glb` remains staged unchanged. The original and a 200k-triangle derivative
-crashed the Codespaces software-rendered browser, so they are not offered in the
-preview selector. The derivative retains its normal map; it has no authored tangent
-attribute, so Three.js uses its fragment-derivative tangent frame. The GLB validator
-warns this fallback may vary across renderers, although it rendered without browser
-errors here. Drag to orbit, scroll to zoom, and use the height/yaw controls to
-inspect orientation and scale. The Phoenix is static and unrigged; no animation
-clips were fabricated. Combat use requires topology review, an articulated
-body/wing rig and weights, and authored flight/hover/landing/attack/hit/defeat
-animations. The Direwolf and Dragon are rigged but have no clips. This separate
-local test page does not change the player, combat, or progression.
+- the Knight action buttons dispatch attack, dodge, and held block cleanup;
+- Buster Sword and axe equipment update the mobile action cluster;
+- Buster Sword remains equipped after a browser reload and Continue;
+- Dwarf Axe labels and the Buster ERUPTION control appear correctly;
+- Mage casting spends 22 mana with no runtime weapon or staff errors;
+- sustained player movement allows the wolf to catch up and return to following/exploring beside the player;
+- no companion or sword runtime errors occurred in the final verification run.
 
-## Tower progression prototype
+Physical touch hardware and a real mobile GPU/browser were not available. Uneven-terrain and obstacle-clipping behavior may need a final physical-device pass. No commit, push, or deployment was made for this fix.
 
-New characters start in the safe Eternal Sanctuary. Its three portals lead to the
-Forsaken Wilds (initially unlocked), Ashen Sanctuary, and Dragon's Throne. Floor
-access and the current location are saved with the character. Each floor has its
-assigned boss encounter and a return-to-hub reward/unlock flow. The floors have
-separate themed environment prototypes; Floor 2 also has the animated Hollow
-Warden as a regular enemy.
+## Knight weapon grip, movement, and portal transitions
 
-The boss models do not have authored animation clips. The Direwolf and Dragon
-are rigged but stay in their imported poses; the Phoenix is an optimized static
-mesh with no skeleton, displayed with a rigid hover only. The HUD and monster
-preview report these states honestly. The current environment has no browser
-automation, so the latest in-game boss integration has not been visually
-verified; open the game and `/monster-preview.html` in the Codespaces browser
-before treating their appearance or scale as accepted.
+### Root causes and implementation
 
-## Actor models and animation
+The Knight GLB has an animated `hand_R` bone in the `clavicle_R` → `upperarm_R` → `forearm_R` → `hand_R` hierarchy, but no dedicated weapon socket. The earlier mount treated the weapon as a bounds-centered model with a generic axis. That did not use the imported hand's orientation or the modeled palm location; the Broadsword's grip is at the maximum-Z end, while the Buster Sword's length axis is diagonal in its source geometry.
 
-Player visuals are generated by reusable race rigs in `src/actors/CharacterRig.ts`; bone names and gameplay sockets remain stable while profiled anatomy, fitted armor, surface-specific procedural color/normal/roughness maps, and race details improve the meshes. Wolf, deer, and bear visuals use articulated quadruped rigs in `src/actors/CreatureRig.ts` with procedural idle, locomotion, attack, damage, and death poses. These are original procedural prototype models, not equivalents of Skyrim's hand-authored production assets or animation clips. Add new animation states without moving physics ownership out of `Player` or `Creature`. No third-party model licenses or external art downloads are involved.
+`src/player/WeaponMount.ts` now measures each weapon along its configured source axis, derives its grip-to-tip vector from mesh geometry, and exposes a shared placement helper. The helper resolves the palm center from vertices weighted to the actual hand bone and expresses the placement in that bone's local space. `src/player/Player.ts` mounts the weapon to the loaded animated bone and recalculates placement when the procedural rig is replaced by the imported rig. `src/player/WeaponConfig.ts` contains the per-weapon grip end, axis, offset, and scale settings. Mage staff placement continues through its existing `ElfWeaponSocket` path. The browser animation preview uses the same helper as gameplay.
+
+Movement is run-on-input: the Knight and Mage stand still with no keyboard or joystick input, and run in the requested camera-relative direction while input is held. WASD and arrow keys share the same smoothed movement path, the joystick releases to a zero vector, and no setting re-enables automatic forward movement. Opening a game panel, death/respawn, or a floor transition pauses normal movement.
+
+Portals now activate when the player enters the existing world-space trigger volume; interaction remains available for other objects. A per-entry guard prevents repeated activation, locked floors retain their boss requirement and explain why they are sealed, and the existing short transition fade is used before changing floors. The physical staircase progression code was not changed.
+
+### Files changed
+
+- `src/player/WeaponMount.ts` — geometry-derived grip axis and shared hand/palm placement.
+- `src/player/Player.ts` — applies the grip placement to the current animated rig, uses run-on-input locomotion, and stages replacement weapon models before clearing the previous mount.
+- `src/player/WeaponConfig.ts` — correct Broadsword grip end and Buster Sword diagonal axis, plus per-weapon grip data.
+- `src/animation-preview.ts` — uses the gameplay grip helper for the imported Knight and Broadsword.
+- `src/game/Game.ts` — run-on-input movement gating and automatic portal entry/locking.
+- `src/ui/UI.ts` — mobile input and portal transition overlay.
+- `src/styles.css` — portal fade styling.
+- `docs/evidence/knight-weapon-*.png` — front, side, and rear browser captures.
+- `README.md` — implementation and verification notes.
+
+### Verification
+
+- `npm run build` passes. Vite reports the existing large-chunk warning; there is no separate `test` script in `package.json`.
+- Chromium browser captures of the actual imported Knight GLB with the gameplay Broadsword were taken at 1600 × 900 in front, side, and rear views. These show the weapon attached at the right hand in the preview using the same placement helper as gameplay:
+
+  ![Knight holding the Broadsword, front view](docs/evidence/knight-weapon-front.png)
+  ![Knight holding the Broadsword, side view](docs/evidence/knight-weapon-side.png)
+  ![Knight holding the Broadsword, rear view](docs/evidence/knight-weapon-rear.png)
+
+- Headless Chromium gameplay checks at 960 × 540 and 1280 × 720 confirmed zero input produces `Idle` and keyboard or joystick input produces `Run`. Releasing input returns the character to deceleration and then `Idle`.
+- Touch emulation at 844 × 390 confirmed joystick steering and attack/button multitouch; releasing the joystick returned movement input to `(0, 0)`.
+- Runtime controls dispatched block, dodge, light attack, and heavy attack. Runtime equipment checks mounted both the Buster Sword and Amber Crescent Axe to `hand_R`; the Mage Crystal Staff remained available and spell casting consumed the expected 22 mana.
+- Portal integration was exercised in the running browser by placing the player at the actual portal coordinates through a temporary test-only browser hook and calling the game's entry-volume handler. The locked Ashen Sanctuary displayed its boss-lock explanation without transitioning; entering the unlocked Floor 1 portal showed the fade, transitioned to Floor 1 once, and settled with no active transition.
+- No browser page errors were reported during these checks.
+
+### Remaining limitations
+
+- Browser rendering used headless Chromium with SwiftShader, not a physical phone or a hardware-accelerated browser. The portal integration check exercised the real trigger and transition code at the portal coordinates, but did not physically walk the full route from spawn into the trigger; software-rendered gameplay advanced too slowly for that route test.
+- The angle screenshots show the imported Knight in its bind pose. Gameplay movement and combat inputs were exercised, but a screenshot sequence of the sword through every individual idle, run, attack, block, and dodge animation was not captured.
+- The physical staircase was left unchanged and was not independently traversed in this final verification.
+
+## Eastern Dragon melee damage
+
+The original browser trace reached the Knight's weapon sweep, but the sweep missed all dragon hit volumes. The Eastern Dragon's movement collider does not cover its animated body, so melee targets are now represented by capsules following the loaded rig's spine, neck, head, and tail bones. F8 diagnostics report the equipped weapon, active window, blade sweep, candidate target/collider, filtering result, and submitted damage/health delta.
+
+The live transform trace also found the sword blade pose detached from the Knight after a player relocation: the hand was near `(2.42, 1.03, -15.03)`, while the blade was near `(-1.84, -5.64, 0.02)`. The grip calculation evaluated skinned hand vertices after generic world-matrix updates, which did not refresh the `SkinnedMesh` attached-bind inverse matrix. The resulting palm center was in a mismatched coordinate space and could place the weapon outside the hand. `src/player/WeaponMount.ts` now updates each skinned mesh's world matrix before skinning its vertices, keeping grip placement and the weapon sweep in the same current transform space.
+
+### Files changed
+
+- `src/creatures/Creature.ts` — animated Eastern Dragon body hit capsules.
+- `src/game/Game.ts` — continuous blade-sweep checks, boss body-region filtering, and F8 melee diagnostics.
+- `src/player/WeaponMount.ts` — refreshes the skinned mesh bind transform before resolving the palm center.
+- `README.md` — root cause, implementation, and verification notes.
+
+### Verification and limitations
+
+- `npm run build` passes. Vite reports its existing large-chunk warning; `package.json` has no separate test script.
+- Headless Chromium with SwiftShader loaded the real Floor 1 Eastern Dragon encounter. Before the grip-transform correction, F8 reported that the swept blade did not intersect any dragon target volume. A health decrease observed in that run was companion damage, not a verified Knight hit.
+- After the correction, the browser trace placed the Buster Sword hilt about 0.02 m from the animated hand and kept its mount at a small hand-local offset. The attack diagnostic remained at “Waiting for active hit window,” however, and dragon health stayed at 480; successful Knight damage is not confirmed. Buster Sword hit registration, axe, side/rear approaches, repeated swings, and Mage spell damage therefore remain unverified for this change.
+- No gameplay screenshots are included as successful-hit evidence because none yet demonstrate a confirmed Knight hit. Physical-device testing was not performed.
+- The development-only browser test hook was removed. No deployment was made.
+
+## Dwarf locomotion and Elf casting
+
+The shipped Dwarf GLB has only `walk` and `run` clips. Both animate `Hips.position` with root travel, while gameplay movement is already driven by the physics controller; the animation root was therefore moving independently and lifting/shifting the rendered rig. The Dwarf now strips those root translation tracks, uses the imported walk clip for normal movement and run for sprinting, and retains the existing 1.4 m model/collider alignment. Its axe remains attached to the animated `RightHand`.
+
+The Elf GLB has no authored animation clips; its existing `ElfMageRig` pose system drives casting. Casting now has an anticipation phase, stronger spine/chest rotation and arm extension that reaches its release pose at the end of the existing 0.58 s cast (when the projectile launches), then a short recovery. The motion stays in the skeleton rather than translating the physics root, preserving grounded feet and staff attachment.
+
+### Files changed
+
+- `src/actors/CharacterAssetConfig.ts` — configures Dwarf in-place root motion and its locomotion clips.
+- `src/actors/GLTFCharacterRig.ts` — allows Dwarf walk/run clips to follow normal movement/sprint states without changing other characters.
+- `src/actors/ElfMageRig.ts` — strengthens the existing cast anticipation, release, and recovery pose.
+- `README.md` — records causes, changes, and remaining asset limitations.
+
+### Verification and limitations
+
+- The GLB metadata was inspected directly: Dwarf contains `walk` and `run` only, with animated `Hips.position`; Elf contains no authored clips.
+- `npm run build` passes. No dedicated test script exists. Per request, no extensive browser automation or screenshots were run.
+- The Dwarf asset has no idle or attack clip. Idle remains its imported bind pose; a true axe attack animation cannot be connected without an existing attack clip, which this task forbids inventing or replacing.
+
+## Dwarf camera framing
+
+The shipped Dwarf GLB reports a 1.4 m height; its mesh bottom is at the model origin, and `GLTFCharacterRig` already normalizes that bound to the same 1.4 m height as the Dwarf physics capsule. No extra vertical root offset was needed, and the collider was left unchanged. The framing issue came from using the general third-person camera elevation for the shorter Dwarf and a generic 1.4 m menu-preview target.
+
+The gameplay camera now derives the Dwarf look target and elevation from its configured model height while keeping Human and Elf camera values unchanged. The Dwarf selection preview uses a Dwarf-height target on both mobile and desktop. The Dwarf remains at ground height in both cases.
+
+### Files changed
+
+- `src/player/CameraManager.ts` — supports a character-specific third-person camera elevation.
+- `src/player/Player.ts` — derives Dwarf eye/target/elevation values from the configured 1.4 m model height.
+- `src/game/Game.ts` — frames the imported Dwarf selection preview around its actual height.
+- `README.md` — documents the bounds check and camera adjustment.
+
+### Verification
+
+- Confirmed the Dwarf GLB metadata and mesh bounds: 1.4 m height with the mesh bottom at the model origin; configured model and collider heights are both 1.4 m.
+- `npm run build` passes. No screenshots or extensive browser automation were run, as requested; full-body framing in live gameplay and character selection remains to be confirmed visually.

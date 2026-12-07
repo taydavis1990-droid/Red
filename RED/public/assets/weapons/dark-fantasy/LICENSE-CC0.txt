@@ -1,0 +1,10 @@
+Stuffin3D free 3D models - CC0 1.0 Universal (public domain dedication)
+
+To the extent possible under law, the author has waived all copyright and related or neighboring
+rights to these 3D models. You can copy, modify, distribute and use them, including for commercial
+purposes, without asking permission and without attribution (credit is welcome, never required).
+
+Full legal text: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+More models and lighter versions (1024 px / 512 px textures): https://stuffin3d.com/en
+
+AI disclosure: these models were generated with AI tools (image-to-3D) and processed in Blender.

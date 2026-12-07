@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Race } from '../core/types';
+import type { DodgeDirection } from '../player/DodgeConfig';
 import { actorMaterial, consolidateActorMeshes, longitudinalLoft, organicForm, sweptTube, verticalLoft } from './ActorGeometry';
 
 export interface CharacterRig {
@@ -14,6 +15,10 @@ export interface CharacterRig {
     blocking: boolean,
     jumping: boolean,
     attackSequence?: number,
+    casting?: boolean,
+    dodging?: boolean,
+    heavyAttacking?: boolean,
+    dodgeDirection?: DodgeDirection | null,
   ): void;
   dispose?(): void;
 }
@@ -33,7 +38,6 @@ const RACE_STYLE: Record<Race, RaceStyle> = {
   Human: { height: 1, width: 1, skin: 0xb77e58, cloth: 0x40584b, armor: 0x777d78, armorSurface: 'steel', hair: 0x392b24, cape: 0x263e38 },
   Elf: { height: 1.07, width: 0.88, skin: 0xb98d72, cloth: 0x345348, armor: 0x9b8659, armorSurface: 'steel', hair: 0x343b37, cape: 0x263d46 },
   Dwarf: { height: 0.78, width: 1.2, skin: 0xa96d4d, cloth: 0x68434a, armor: 0x74746b, armorSurface: 'iron', hair: 0x6a3827, cape: 0x4c2930 },
-  Beastkin: { height: 1.01, width: 1.04, skin: 0x8e684d, cloth: 0x635d38, armor: 0x786d50, armorSurface: 'iron', hair: 0x574332, cape: 0x51412b },
 };
 
 function mesh(
@@ -119,13 +123,12 @@ export function createCharacterRig(race: Race): CharacterRig {
   const dark = actorMaterial(0x261d1a, 'leather');
   const eye = actorMaterial(0xe5d6b8, 'bone');
   const iris = new THREE.MeshStandardMaterial({
-    color: race === 'Elf' ? 0x76bd7b : race === 'Beastkin' ? 0xc28b46 : race === 'Dwarf' ? 0x9b6239 : 0x76513a,
+    color: race === 'Elf' ? 0x76bd7b : race === 'Dwarf' ? 0x9b6239 : 0x76513a,
     roughness: 0.3,
   });
   const pupil = new THREE.MeshStandardMaterial({ color: 0x11110f, roughness: 0.18 });
   const glint = new THREE.MeshBasicMaterial({ color: 0xfff5dc });
-  const lip = actorMaterial(race === 'Beastkin' ? 0x352723 : 0x70483b, 'skin');
-  let tailBone: THREE.Bone | null = null;
+  const lip = actorMaterial(0x70483b, 'skin');
   let capeBone: THREE.Bone | null = null;
 
   const pelvis = new THREE.Bone();
@@ -289,21 +292,14 @@ export function createCharacterRig(race: Race): CharacterRig {
     { position: 0.17, width: 0.038, depth: 0.033, offset: -0.035 },
     { position: 0.22, width: 0.042, depth: 0.027, offset: -0.065 },
   ]), skin, head, new THREE.Vector3());
-  if (race === 'Beastkin') {
-    mesh(longitudinalLoft([
-      { position: 0.17, width: 0.065, depth: 0.055, offset: -0.07 },
-      { position: 0.23, width: 0.082, depth: 0.063, offset: -0.09 },
-      { position: 0.31, width: 0.06, depth: 0.045, offset: -0.105 },
-    ]), actorMaterial(0x806454, 'fur'), head, new THREE.Vector3());
-  }
-  const mouthZ = race === 'Beastkin' ? 0.292 : 0.205;
+  const mouthZ = 0.205;
   mesh(sweptTube([
     new THREE.Vector3(-0.05, -0.105, mouthZ - 0.015),
     new THREE.Vector3(0, -0.114, mouthZ),
     new THREE.Vector3(0.05, -0.105, mouthZ - 0.015),
   ], 0.006, 12, 6), lip, head, new THREE.Vector3());
   for (const side of [-1, 1]) {
-    const nostril = mesh(new THREE.SphereGeometry(0.009, 8, 6), dark, head, new THREE.Vector3(side * 0.019, 0.004, race === 'Beastkin' ? 0.292 : 0.218));
+    const nostril = mesh(new THREE.SphereGeometry(0.009, 8, 6), dark, head, new THREE.Vector3(side * 0.019, 0.004, 0.218));
     nostril.scale.set(1, 0.7, 0.65);
   }
   for (const side of [-1, 1]) {
@@ -321,19 +317,9 @@ export function createCharacterRig(race: Race): CharacterRig {
       { position: 0.015, width: 0.05, depth: 0.032 },
       { position: 0.07, width: 0.025, depth: 0.02 },
     ]), skin, head, new THREE.Vector3(side * 0.19, 0.035, 0));
-    if (race === 'Elf' || race === 'Beastkin') {
-      const point = mesh(new THREE.ConeGeometry(race === 'Elf' ? 0.052 : 0.075, race === 'Elf' ? 0.25 : 0.2, 8), skin, head, new THREE.Vector3(side * 0.27, 0.075, 0));
+    if (race === 'Elf') {
+      const point = mesh(new THREE.ConeGeometry(0.052, 0.25, 8), skin, head, new THREE.Vector3(side * 0.27, 0.075, 0));
       point.rotation.z = side * -Math.PI / 2;
-      if (race === 'Beastkin') {
-        const inner = mesh(new THREE.ConeGeometry(0.039, 0.115, 7), actorMaterial(0x76504a, 'skin'), head, new THREE.Vector3(side * 0.271, 0.068, 0.035));
-        inner.rotation.z = side * -Math.PI / 2;
-      }
-    }
-    if (race === 'Beastkin') {
-      const cheek = mesh(new THREE.ConeGeometry(0.045, 0.13, 7), hair, head, new THREE.Vector3(side * 0.12, -0.085, 0.13));
-      cheek.rotation.z = side * -Math.PI / 2;
-      const fang = mesh(new THREE.ConeGeometry(0.012, 0.045, 7), eye, head, new THREE.Vector3(side * 0.045, -0.105, 0.286));
-      fang.rotation.z = Math.PI;
     }
   }
 
@@ -375,17 +361,6 @@ export function createCharacterRig(race: Race): CharacterRig {
       mesh(new THREE.TorusGeometry(0.027, 0.008, 5, 10), trim, head, new THREE.Vector3(side * 0.1, -0.23, 0.08));
     }
   }
-  if (race === 'Beastkin') {
-    for (let i = 0; i < 9; i++) {
-      const x = (i - 4) * 0.035;
-      mesh(sweptTube([
-        new THREE.Vector3(x, 0.1, 0.13),
-        new THREE.Vector3(x + (i - 4) * 0.008, 0.02, 0.17),
-        new THREE.Vector3(x + (i - 4) * 0.015, -0.035, 0.17),
-      ], 0.018, 10, 6), hair, head, new THREE.Vector3());
-    }
-  }
-
   for (const side of [-1, 1]) {
     const shoulder = new THREE.Bone();
     shoulder.name = side < 0 ? 'LeftShoulder' : 'RightShoulder';
@@ -522,18 +497,6 @@ export function createCharacterRig(race: Race): CharacterRig {
       shoulder.scale.set(1.12, 1.08, 1.1);
     }
   }
-  if (race === 'Beastkin') {
-    const tail = new THREE.Bone();
-    tail.name = 'Tail';
-    tailBone = tail;
-    tail.position.set(0, 0.86, -0.14);
-    tail.rotation.x = -0.55;
-    rig.add(tail);
-    mesh(organicForm(0.58, 0.09, 0.09, [0.66, 0.8, 0.7, 0.48, 0.25]), hair, tail, new THREE.Vector3(0, -0.25, 0));
-    const tailTip = mesh(new THREE.SphereGeometry(0.105, 12, 10), actorMaterial(0xdbc2a1, 'fur'), tail, new THREE.Vector3(0, -0.52, 0));
-    tailTip.scale.set(1, 1.25, 1);
-  }
-
   consolidateActorMeshes(model);
 
   let elapsed = 0;
@@ -556,7 +519,7 @@ export function createCharacterRig(race: Race): CharacterRig {
       attackTime = Math.max(0, attackTime - delta);
       damageTime = Math.max(0, damageTime - delta);
       movementBlend = THREE.MathUtils.damp(movementBlend, Math.min(1, movement), 9, delta);
-      sprintBlend = THREE.MathUtils.damp(sprintBlend, sprinting ? 1 : 0, 8, delta);
+      sprintBlend = THREE.MathUtils.damp(sprintBlend, movement > 0.01 || sprinting ? 1 : 0, 8, delta);
       blockBlend = THREE.MathUtils.damp(blockBlend, blocking ? 1 : 0, 12, delta);
       jumpBlend = THREE.MathUtils.damp(jumpBlend, jumping ? 1 : 0, 9, delta);
       const gait = elapsed * THREE.MathUtils.lerp(8, 12, sprintBlend);
@@ -585,10 +548,6 @@ export function createCharacterRig(race: Race): CharacterRig {
       neck.rotation.x = -0.025 - sprintBlend * 0.035 + Math.sin(elapsed * 1.6) * (0.012 + movementBlend * 0.01);
       head.rotation.x = Math.sin(elapsed * 1.1) * 0.018 - jumpBlend * 0.035;
       head.rotation.y = Math.sin(elapsed * 0.43) * 0.035;
-      if (tailBone) {
-        tailBone.rotation.x = -0.55 + Math.sin(elapsed * 2.8) * 0.18;
-        tailBone.rotation.z = Math.sin(elapsed * 2.1) * 0.16;
-      }
       if (capeBone) {
         capeBone.rotation.x = -0.08 - sprintBlend * 0.18 + Math.sin(elapsed * 5 + stride) * movementBlend * 0.06;
         capeBone.rotation.z = Math.sin(elapsed * 3.2) * (0.025 + sprintBlend * 0.04);
@@ -605,22 +564,22 @@ export function createCharacterRig(race: Race): CharacterRig {
         const swing = -Math.sin(gait + (side < 0 ? 0 : Math.PI)) * stride * 0.55;
         const guarded = THREE.MathUtils.lerp(THREE.MathUtils.lerp(swing, -1.05, blockBlend), -0.55, jumpBlend);
         const attackProgress = 1 - attackTime / 0.42;
-        const windupX = attackSequence === 2 ? -2.05 : -1.45;
-        const windupZ = attackSequence === 1 ? 1.2 : 0.75;
-        const followX = attackSequence === 2 ? 1.05 : 0.55;
-        const followZ = attackSequence === 1 ? -1.25 : -0.8;
+        const windupX = attackSequence === 2 ? -2.05 : attackSequence === 1 ? -1.15 : -1.45;
+        const windupZ = attackSequence === 1 ? 1.05 : 0.75;
+        const followX = attackSequence === 2 ? 1.05 : attackSequence === 1 ? 0.85 : 0.55;
+        const followZ = attackSequence === 1 ? -1.25 : attackSequence === 2 ? -0.35 : -0.8;
         let attackX: number;
         let attackZ: number;
         if (attackProgress < 0.32) {
-          const windup = attackProgress / 0.32;
+          const windup = THREE.MathUtils.smoothstep(attackProgress, 0, 0.32);
           attackX = THREE.MathUtils.lerp(-0.35, windupX, windup);
           attackZ = THREE.MathUtils.lerp(0.12, windupZ, windup);
         } else if (attackProgress < 0.7) {
-          const slash = (attackProgress - 0.32) / 0.38;
+          const slash = THREE.MathUtils.smoothstep(attackProgress, 0.32, 0.7);
           attackX = THREE.MathUtils.lerp(windupX, followX, slash);
           attackZ = THREE.MathUtils.lerp(windupZ, followZ, slash);
         } else {
-          const recovery = (attackProgress - 0.7) / 0.3;
+          const recovery = THREE.MathUtils.smoothstep(attackProgress, 0.7, 1);
           attackX = THREE.MathUtils.lerp(followX, 0.1, recovery);
           attackZ = THREE.MathUtils.lerp(followZ, 0, recovery);
         }

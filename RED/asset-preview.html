@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101619" />
+    <meta name="description" content="Inspect R.E.D. character and creature GLB assets, rigs, textures, and embedded animation clips." />
+    <title>Character &amp; Creature Asset Gallery | R.E.D.</title>
+  </head>
+  <body>
+    <main class="asset-gallery">
+      <canvas id="asset-canvas" aria-label="Interactive preview of a R.E.D. character or creature GLB"></canvas>
+      <aside class="asset-panel">
+        <a class="wordmark" href="./index.html">R.E.D.</a>
+        <p class="eyebrow">REALM OF ETERNAL DRAGONS · ASSET REVIEW</p>
+        <h1>Character &amp;<br>Creature Gallery</h1>
+        <p class="description">Inspect bundled assets in isolation. Rigged models and embedded clips are reported separately from code-driven poses.</p>
+        <label class="field-label" for="asset-select">ASSET</label>
+        <select id="asset-select" aria-label="Select a character or creature asset"></select>
+        <p id="asset-status" data-state="loading" role="status">Loading asset…</p>
+        <dl id="asset-report" class="asset-report"></dl>
+        <div class="view-picker" aria-label="Camera views">
+          <button type="button" data-view="front" aria-pressed="true">Front</button>
+          <button type="button" data-view="side" aria-pressed="false">Side</button>
+          <button type="button" data-view="back" aria-pressed="false">Back</button>
+        </div>
+        <div class="preview-controls">
+          <label class="field-label" for="clip-select">EMBEDDED CLIP</label>
+          <select id="clip-select" aria-label="Select an animation clip" disabled></select>
+          <button id="play-clip" type="button" disabled>Play selected clip</button>
+          <label class="checkbox-label"><input id="skeleton-toggle" type="checkbox" disabled> Show skeleton</label>
+          <label class="checkbox-label"><input id="wireframe-toggle" type="checkbox" disabled> Show wireframe</label>
+        </div>
+        <details class="asset-details">
+          <summary>Materials, textures, skeleton &amp; clips</summary>
+          <pre id="asset-details">Waiting for asset metadata…</pre>
+        </details>
+        <details class="asset-details local-assets">
+          <summary>Preview downloaded models locally</summary>
+          <p>Unzip the supplied archives, then choose each GLB here. Files are loaded in this browser tab only; they are not uploaded or added to the public app.</p>
+          <label class="field-label" for="local-wolf-file">DIRE WOLF LITE · GLB</label>
+          <input id="local-wolf-file" type="file" accept=".glb,model/gltf-binary">
+          <label class="field-label" for="local-knight-file">DARK FANTASY KNIGHT · GLB</label>
+          <input id="local-knight-file" type="file" accept=".glb,model/gltf-binary">
+          <p class="local-license-note">Local previews do not approve gameplay use or change either asset’s license. The Knight archive prohibits raw/extractable files in public repositories.</p>
+        </details>
+        <p class="class-gaps"><strong>Class gaps:</strong> no suitable Ranger, Assassin, or Paladin model is included. This gallery does not add or replace playable models.</p>
+        <p class="instructions">Drag to orbit · Scroll to zoom · Use Front / Side / Back for fixed views.</p>
+        <a class="back-link" href="./animation-preview.html">Open Knight animation preview →</a>
+        <a class="back-link" href="./index.html">← Return to the valley</a>
+      </aside>
+      <p id="view-caption" class="view-caption">FRONT VIEW</p>
+    </main>
+    <script type="module" src="./src/asset-preview.ts"></script>
+  </body>
+</html>
