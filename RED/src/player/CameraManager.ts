@@ -75,6 +75,12 @@ export class CameraManager {
       undefined,
       undefined,
       this.playerColliderHandle,
+      undefined,
+      (colliderHandle) => {
+        const userData = this.physics.colliders.get(colliderHandle)?.parent()?.userData;
+        if (!userData || typeof userData !== 'object' || !('kind' in userData)) return true;
+        return userData.kind !== 'boss' && userData.kind !== 'creature';
+      },
     );
     const obstacleBody = obstruction?.collider.parent()?.userData;
     const obstacleLabel = obstacleBody && typeof obstacleBody === 'object'

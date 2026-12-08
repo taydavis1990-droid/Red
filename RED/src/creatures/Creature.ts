@@ -174,7 +174,28 @@ export class Creature {
   }
 
   get weaponHitCapsule(): { start: THREE.Vector3; end: THREE.Vector3; radius: number } {
-    const centerY = this.model.position.y + this.groundOffset;
+    const visualOffset = this.bossConfig ? this.visualRig.model.position.y : 0;
+    const centerY = this.model.position.y + visualOffset + this.groundOffset;
+    if (this.bossConfig) {
+      const bodyHeight = this.bossConfig.modelHeight ?? this.height;
+      return {
+        start: new THREE.Vector3(
+          this.model.position.x,
+          this.model.position.y + visualOffset
+            + Math.min(this.groundOffset - this.colliderHalfHeight, bodyHeight * 0.12),
+          this.model.position.z,
+        ),
+        end: new THREE.Vector3(
+          this.model.position.x,
+          this.model.position.y + visualOffset + Math.max(
+            this.groundOffset + this.colliderHalfHeight,
+            bodyHeight * 0.62,
+          ),
+          this.model.position.z,
+        ),
+        radius: Math.max(this.colliderRadius, bodyHeight * 0.12),
+      };
+    }
     return {
       start: new THREE.Vector3(this.model.position.x, centerY - this.colliderHalfHeight, this.model.position.z),
       end: new THREE.Vector3(this.model.position.x, centerY + this.colliderHalfHeight, this.model.position.z),
