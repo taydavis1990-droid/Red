@@ -122,7 +122,6 @@ export class GLTFCharacterRig implements CharacterRig {
     upperArm: THREE.Quaternion;
     forearm: THREE.Quaternion;
     weaponUpperArm: THREE.Quaternion;
-    weaponForearm: THREE.Quaternion;
   } | null = null;
   private disposed = false;
 
@@ -419,7 +418,6 @@ export class GLTFCharacterRig implements CharacterRig {
     this.bones.get(boneNames[1])?.quaternion.copy(pose.forearm);
     const weaponHand = this.bones.get(this.config.weaponSocketName ?? '');
     weaponHand?.parent?.parent?.quaternion.copy(pose.weaponUpperArm);
-    weaponHand?.parent?.quaternion.copy(pose.weaponForearm);
     this.previousTwoHandGripPose = null;
   }
 
@@ -450,11 +448,10 @@ export class GLTFCharacterRig implements CharacterRig {
       upperArm: upperArm.quaternion.clone(),
       forearm: forearm.quaternion.clone(),
       weaponUpperArm: weaponUpperArm.quaternion.clone(),
-      weaponForearm: weaponForearm.quaternion.clone(),
     };
 
     const maximumReach = upperArmLength + forearmLength - 0.025;
-    for (let iteration = 0; iteration < 4; iteration++) {
+    for (let iteration = 0; iteration < 8; iteration++) {
       this.model.updateWorldMatrix(true, true);
       const currentTarget = target.getWorldPosition(new THREE.Vector3());
       const currentShoulder = upperArm.getWorldPosition(new THREE.Vector3());
@@ -463,12 +460,15 @@ export class GLTFCharacterRig implements CharacterRig {
       if (distance <= maximumReach) break;
 
       const correction = offset.normalize().multiplyScalar(distance - maximumReach);
+      const weaponShoulder = weaponUpperArm.getWorldPosition(new THREE.Vector3());
       const currentWeaponWrist = weaponHand.getWorldPosition(new THREE.Vector3());
-      this.positionArmAt(
+      const desiredWeaponWrist = currentWeaponWrist.sub(correction);
+      const desiredArmDirection = desiredWeaponWrist.sub(weaponShoulder).normalize();
+      const currentArmReach = weaponShoulder.distanceTo(weaponHand.getWorldPosition(new THREE.Vector3()));
+      this.rotateArmToward(
         weaponUpperArm,
-        weaponForearm,
         weaponHand,
-        currentWeaponWrist.sub(correction),
+        weaponShoulder.addScaledVector(desiredArmDirection, currentArmReach),
       );
     }
 
@@ -516,6 +516,26 @@ export class GLTFCharacterRig implements CharacterRig {
     this.model.updateWorldMatrix(true, true);
     const updatedElbow = forearm.getWorldPosition(new THREE.Vector3());
     this.pointBoneSegmentAt(forearm, hand, desiredWrist.sub(updatedElbow));
+    this.model.updateWorldMatrix(true, true);
+  }
+
+  private rotateArmToward(
+    upperArm: THREE.Bone,
+    hand: THREE.Bone,
+    targetPosition: THREE.Vector3,
+  ): void {
+    if (!upperArm.parent) return;
+    this.model.updateWorldMatrix(true, true);
+    const upperArmPosition = upperArm.getWorldPosition(new THREE.Vector3());
+    const handPosition = hand.getWorldPosition(new THREE.Vector3());
+    const currentDirection = handPosition.sub(upperArmPosition).normalize();
+    const targetDirection = targetPosition.sub(upperArmPosition).normalize();
+    if (currentDirection.lengthSq() <= 1e-8 || targetDirection.lengthSq() <= 1e-8) return;
+
+    const correction = new THREE.Quaternion().setFromUnitVectors(currentDirection, targetDirection);
+    const worldRotation = upperArm.getWorldQuaternion(new THREE.Quaternion()).premultiply(correction);
+    const parentRotation = upperArm.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+    upperArm.quaternion.copy(parentRotation.multiply(worldRotation));
     this.model.updateWorldMatrix(true, true);
   }
 

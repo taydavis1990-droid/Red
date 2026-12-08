@@ -109,6 +109,17 @@ try {
       mount.root.position.copy(placement.position);
       attachWeaponMount(mount, weaponHand);
       const gripTarget = createOffHandGripTarget(mount, weapon.attachment.gripOffset);
+      assert.ok(gripTarget.position.clone().normalize()
+        .dot(mount.gripToTip.clone().normalize()) < -0.999,
+      `${weapon.displayName} off-hand target is placed toward the grip end.`);
+      rig.setTwoHandGripTarget(null);
+      for (let frame = 0; frame < 60; frame++) {
+        rig.update(1 / 60, 0, false, false, false, false, false, false);
+      }
+      const weaponForearm = weaponHand.parent;
+      const weaponUpperArm = weaponForearm.parent;
+      const baselineRightUpper = weaponUpperArm.quaternion.clone();
+      const baselineRightForearm = weaponForearm.quaternion.clone();
       rig.setTwoHandGripTarget(gripTarget);
 
       const assertGripAligned = (label) => {
@@ -130,6 +141,23 @@ try {
 
       rig.update(1 / 60, 0, false, false, false, false, false, false);
       assertGripAligned(`${label} idle`);
+      assert.ok(baselineRightUpper.angleTo(weaponUpperArm.quaternion) < 1.2,
+        `${label} keeps the weapon arm in a natural range.`);
+      assert.ok(baselineRightForearm.angleTo(weaponForearm.quaternion) < 0.15,
+        `${label} preserves the weapon forearm pose.`);
+      if (label === 'Dwarf') {
+        assert.ok(gripTarget.getWorldPosition(new THREE.Vector3()).y
+          < upperArm.getWorldPosition(new THREE.Vector3()).y,
+        'Dwarf off-hand grip remains below shoulder height.');
+      }
+      if (weapon.displayName === 'Buster Sword') {
+        const characterForward = new THREE.Vector3(0, 0, 1)
+          .applyQuaternion(rig.model.getWorldQuaternion(new THREE.Quaternion()));
+        const bladeDirection = mount.gripToTip.clone()
+          .applyQuaternion(mount.root.getWorldQuaternion(new THREE.Quaternion()));
+        assert.ok(bladeDirection.dot(characterForward) > 0,
+          `${label} Buster Sword blade points forward.`);
+      }
       rig.update(1 / 30, 1, false, false, false, false, false, false);
       assertGripAligned(`${label} walking`);
       rig.update(1 / 30, 1, true, false, false, false, false, false);
