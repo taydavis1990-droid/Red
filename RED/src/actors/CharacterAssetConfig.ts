@@ -20,7 +20,7 @@ export const PATCH_ANIMATED_KNIGHT: RiggedCharacterAssetConfig = {
   attackTimings: {
     light: [
       { duration: 0.367, hitStart: 0.07, hitEnd: 0.28, damageMultiplier: 1 },
-      { duration: 0.433, hitStart: 0.2, hitEnd: 0.25, damageMultiplier: 1.05 },
+      { duration: 0.433, hitStart: 0.29, hitEnd: 0.35, damageMultiplier: 1.05 },
       { duration: 0.867, hitStart: 0.43, hitEnd: 0.48, damageMultiplier: 1.15 },
     ],
     heavy: [

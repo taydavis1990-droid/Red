@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { createServer } from 'vite';
 import { alignRetargetedBoneToBindPose } from '../src/actors/AnimationRetarget.ts';
 
 globalThis.self = globalThis;
@@ -61,3 +63,53 @@ for (const jsonClip of payload.clips) {
 
 assert.equal(correctedCount, 16, 'all retargeted clips include corrected left-wrist orientation');
 console.log(`Knight hand retarget checks passed for ${correctedCount} clips.`);
+
+const server = await createServer({
+  configFile: './vite.config.ts',
+  server: { middlewareMode: true },
+  appType: 'custom',
+});
+let rig;
+try {
+  const [{ GLTFCharacterRig }, { PATCH_ANIMATED_KNIGHT }] = await Promise.all([
+    server.ssrLoadModule('/src/actors/GLTFCharacterRig.ts'),
+    server.ssrLoadModule('/src/actors/CharacterAssetConfig.ts'),
+  ]);
+  rig = new GLTFCharacterRig(
+    { scene: clone(gltf.scene), animations: gltf.animations },
+    PATCH_ANIMATED_KNIGHT,
+    { releaseModel() {} },
+    payload.clips.map((clip) => THREE.AnimationClip.parse(clip)),
+  );
+  const weaponHand = rig.model.getObjectByName('hand_R');
+  assert.ok(weaponHand instanceof THREE.Bone, 'Knight rig exposes its weapon-hand bone');
+
+  const frameDuration = 1 / 30;
+  for (let frame = 0; frame < 60; frame++) {
+    rig.update(frameDuration, 0, false, false, false, false, false, false);
+  }
+  rig.model.updateMatrixWorld(true);
+  const idleHandPosition = rig.model.worldToLocal(weaponHand.getWorldPosition(new THREE.Vector3()));
+  const hitWindow = PATCH_ANIMATED_KNIGHT.attackTimings.light[1];
+  const forwardTravelDuringHit = [];
+
+  for (let frame = 1; frame <= Math.ceil(hitWindow.hitEnd / frameDuration); frame++) {
+    const elapsed = frame * frameDuration;
+    rig.update(frameDuration, 0, false, true, false, false, false, false, 1);
+    rig.model.updateMatrixWorld(true);
+    if (elapsed < hitWindow.hitStart || elapsed > hitWindow.hitEnd) continue;
+
+    const handPosition = rig.model.worldToLocal(weaponHand.getWorldPosition(new THREE.Vector3()));
+    forwardTravelDuringHit.push(handPosition.z - idleHandPosition.z);
+  }
+
+  assert.ok(forwardTravelDuringHit.length > 0, 'Knight combo two samples its configured hit window');
+  assert.ok(
+    Math.min(...forwardTravelDuringHit) > 0.05,
+    `Knight combo two moves its weapon hand forward throughout the hit window (${forwardTravelDuringHit.map((distance) => distance.toFixed(3)).join(', ')}m)`,
+  );
+  console.log('Knight combo-two hit-window direction check passed.');
+} finally {
+  rig?.dispose();
+  await server.close();
+}
