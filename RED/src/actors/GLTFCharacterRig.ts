@@ -52,6 +52,7 @@ export interface RiggedCharacterAssetConfig {
   attackTimings?: Partial<Record<'light' | 'heavy', readonly AttackAnimationTiming[]>>;
   hitReactionDuration?: number;
   attackBoneNames?: readonly string[];
+  twoHandGripBoneNames?: readonly [string, string, string];
   groundOffset?: number;
   rotationY?: number;
   animations: ActorAnimationMap;
@@ -116,6 +117,13 @@ export class GLTFCharacterRig implements CharacterRig {
   private attackPlaybackSpeed = 1;
   private recoilPitch = 0;
   private recoilRoll = 0;
+  private twoHandGripTarget: THREE.Object3D | null = null;
+  private previousTwoHandGripPose: {
+    upperArm: THREE.Quaternion;
+    forearm: THREE.Quaternion;
+    weaponUpperArm: THREE.Quaternion;
+    weaponForearm: THREE.Quaternion;
+  } | null = null;
   private disposed = false;
 
   constructor(
@@ -156,6 +164,11 @@ export class GLTFCharacterRig implements CharacterRig {
     });
     if (!hasSkinnedMesh || bones.size < 12) {
       throw new Error('The configured character model does not contain a usable skinned skeleton.');
+    }
+    const missingGripBones = (config.twoHandGripBoneNames ?? [])
+      .filter((name) => !this.bones.has(name));
+    if (missingGripBones.length) {
+      throw new Error(`Configured two-hand grip bones are missing from the GLB: ${missingGripBones.join(', ')}.`);
     }
     if (bones.size !== config.review.skeletonBoneCount) {
       throw new Error(`Reviewed ${config.review.skeletonBoneCount} skeleton bones but loaded ${bones.size}.`);
@@ -261,6 +274,10 @@ export class GLTFCharacterRig implements CharacterRig {
     return (this.attackActions.get('attack')?.length ?? 0) > 0;
   }
 
+  setTwoHandGripTarget(target: THREE.Object3D | null): void {
+    this.twoHandGripTarget = target;
+  }
+
   update(
     delta: number,
     movement: number,
@@ -277,6 +294,7 @@ export class GLTFCharacterRig implements CharacterRig {
     dodgeDirection: DodgeDirection | null = null,
   ): void {
     if (this.disposed) return;
+    this.restoreTwoHandGripPose();
     if (this.activeTransient === 'death' && !dead) {
       this.activeAction?.fadeOut(0.18);
       this.activeTransient = null;
@@ -349,6 +367,7 @@ export class GLTFCharacterRig implements CharacterRig {
     this.reactionPivot.rotation.z = THREE.MathUtils.damp(this.reactionPivot.rotation.z, this.recoilRoll, 12, delta);
     this.recoilPitch = THREE.MathUtils.damp(this.recoilPitch, 0, 7, delta);
     this.recoilRoll = THREE.MathUtils.damp(this.recoilRoll, 0, 7, delta);
+    this.applyTwoHandGrip();
   }
 
   triggerHitReaction(pitch: number, roll: number, heavy: boolean): void {
@@ -390,6 +409,127 @@ export class GLTFCharacterRig implements CharacterRig {
     else action.fadeIn(0.08).play();
     this.activeAttackAction = action;
     this.activeOverlayState = state;
+  }
+
+  private restoreTwoHandGripPose(): void {
+    const boneNames = this.config.twoHandGripBoneNames;
+    const pose = this.previousTwoHandGripPose;
+    if (!boneNames || !pose) return;
+    this.bones.get(boneNames[0])?.quaternion.copy(pose.upperArm);
+    this.bones.get(boneNames[1])?.quaternion.copy(pose.forearm);
+    const weaponHand = this.bones.get(this.config.weaponSocketName ?? '');
+    weaponHand?.parent?.parent?.quaternion.copy(pose.weaponUpperArm);
+    weaponHand?.parent?.quaternion.copy(pose.weaponForearm);
+    this.previousTwoHandGripPose = null;
+  }
+
+  private applyTwoHandGrip(): void {
+    const target = this.twoHandGripTarget;
+    const boneNames = this.config.twoHandGripBoneNames;
+    if (!target || !boneNames || !this.config.weaponSocketName) return;
+    const upperArm = this.bones.get(boneNames[0]);
+    const forearm = this.bones.get(boneNames[1]);
+    const hand = this.bones.get(boneNames[2]);
+    const weaponHand = this.bones.get(this.config.weaponSocketName);
+    const weaponForearm = weaponHand?.parent;
+    const weaponUpperArm = weaponForearm?.parent;
+    if (!upperArm || !forearm || !hand || !upperArm.parent || !forearm.parent
+      || !(weaponHand instanceof THREE.Bone)
+      || !(weaponForearm instanceof THREE.Bone)
+      || !(weaponUpperArm instanceof THREE.Bone)) return;
+
+    this.model.updateWorldMatrix(true, true);
+    const shoulderPosition = upperArm.getWorldPosition(new THREE.Vector3());
+    const elbowPosition = forearm.getWorldPosition(new THREE.Vector3());
+    const wristPosition = hand.getWorldPosition(new THREE.Vector3());
+    const upperArmLength = shoulderPosition.distanceTo(elbowPosition);
+    const forearmLength = elbowPosition.distanceTo(wristPosition);
+    if (upperArmLength <= 1e-6 || forearmLength <= 1e-6) return;
+
+    this.previousTwoHandGripPose = {
+      upperArm: upperArm.quaternion.clone(),
+      forearm: forearm.quaternion.clone(),
+      weaponUpperArm: weaponUpperArm.quaternion.clone(),
+      weaponForearm: weaponForearm.quaternion.clone(),
+    };
+
+    const maximumReach = upperArmLength + forearmLength - 0.025;
+    for (let iteration = 0; iteration < 4; iteration++) {
+      this.model.updateWorldMatrix(true, true);
+      const currentTarget = target.getWorldPosition(new THREE.Vector3());
+      const currentShoulder = upperArm.getWorldPosition(new THREE.Vector3());
+      const offset = currentTarget.sub(currentShoulder);
+      const distance = offset.length();
+      if (distance <= maximumReach) break;
+
+      const correction = offset.normalize().multiplyScalar(distance - maximumReach);
+      const currentWeaponWrist = weaponHand.getWorldPosition(new THREE.Vector3());
+      this.positionArmAt(
+        weaponUpperArm,
+        weaponForearm,
+        weaponHand,
+        currentWeaponWrist.sub(correction),
+      );
+    }
+
+    this.model.updateWorldMatrix(true, true);
+    this.positionArmAt(upperArm, forearm, hand, target.getWorldPosition(new THREE.Vector3()));
+    this.model.updateWorldMatrix(true, true);
+  }
+
+  private positionArmAt(
+    upperArm: THREE.Bone,
+    forearm: THREE.Bone,
+    hand: THREE.Bone,
+    targetPosition: THREE.Vector3,
+  ): void {
+    const shoulderPosition = upperArm.getWorldPosition(new THREE.Vector3());
+    const elbowPosition = forearm.getWorldPosition(new THREE.Vector3());
+    const wristPosition = hand.getWorldPosition(new THREE.Vector3());
+    const upperArmLength = shoulderPosition.distanceTo(elbowPosition);
+    const forearmLength = elbowPosition.distanceTo(wristPosition);
+    const targetOffset = targetPosition.sub(shoulderPosition);
+    const targetDistance = targetOffset.length();
+    if (upperArmLength <= 1e-6 || forearmLength <= 1e-6 || targetDistance <= 1e-6) return;
+
+    const minimumReach = Math.abs(upperArmLength - forearmLength) + 1e-4;
+    const maximumReach = upperArmLength + forearmLength - 1e-4;
+    const clampedDistance = THREE.MathUtils.clamp(targetDistance, minimumReach, maximumReach);
+    const direction = targetOffset.normalize();
+    const currentBend = elbowPosition.sub(shoulderPosition);
+    const bendDirection = currentBend
+      .addScaledVector(direction, -currentBend.dot(direction));
+    if (bendDirection.lengthSq() <= 1e-8) {
+      bendDirection.crossVectors(direction, new THREE.Vector3(0, 1, 0));
+      if (bendDirection.lengthSq() <= 1e-8) bendDirection.set(1, 0, 0);
+    }
+    bendDirection.normalize();
+    const alongArm = (upperArmLength ** 2 - forearmLength ** 2 + clampedDistance ** 2)
+      / (2 * clampedDistance);
+    const bendHeight = Math.sqrt(Math.max(0, upperArmLength ** 2 - alongArm ** 2));
+    const desiredElbow = shoulderPosition.clone()
+      .addScaledVector(direction, alongArm)
+      .addScaledVector(bendDirection, bendHeight);
+    const desiredWrist = shoulderPosition.clone().addScaledVector(direction, clampedDistance);
+
+    this.pointBoneSegmentAt(upperArm, forearm, desiredElbow.sub(shoulderPosition));
+    this.model.updateWorldMatrix(true, true);
+    const updatedElbow = forearm.getWorldPosition(new THREE.Vector3());
+    this.pointBoneSegmentAt(forearm, hand, desiredWrist.sub(updatedElbow));
+    this.model.updateWorldMatrix(true, true);
+  }
+
+  private pointBoneSegmentAt(bone: THREE.Bone, child: THREE.Bone, direction: THREE.Vector3): void {
+    if (!bone.parent || direction.lengthSq() <= 1e-8) return;
+    this.model.updateWorldMatrix(true, true);
+    const bonePosition = bone.getWorldPosition(new THREE.Vector3());
+    const childPosition = child.getWorldPosition(new THREE.Vector3());
+    const currentDirection = childPosition.sub(bonePosition).normalize();
+    const correction = new THREE.Quaternion().setFromUnitVectors(currentDirection, direction.normalize());
+    const worldRotation = bone.getWorldQuaternion(new THREE.Quaternion()).premultiply(correction);
+    const parentRotation = bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+    bone.quaternion.copy(parentRotation.multiply(worldRotation));
+    this.model.updateWorldMatrix(true, true);
   }
 
   private stopOverlay(duration: number): void {

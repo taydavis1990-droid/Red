@@ -20,6 +20,7 @@ import { disposeActorModel } from '../actors/ActorGeometry';
 import { getWeaponAssetConfig, type WeaponAttachmentConfig } from './WeaponConfig';
 import {
   attachWeaponMount,
+  createOffHandGripTarget,
   createWeaponMount,
   filterWeaponVariant,
   getWeaponGripPlacement,
@@ -93,6 +94,8 @@ export class Player {
     attachment: WeaponAttachmentConfig;
     bladeHilt: THREE.Vector3;
     bladeTip: THREE.Vector3;
+    twoHandGripSupported: boolean;
+    offHandGrip: THREE.Object3D | null;
   } | null = null;
   private firstPersonImportedWeapon: { loaded: LoadedModel; root: THREE.Group } | null = null;
   private weaponLoadSequence = 0;
@@ -620,6 +623,9 @@ export class Player {
     try {
       const thirdPersonMount = createWeaponMount(thirdPerson.scene, config.attachment);
       stagedThirdPersonRoot = thirdPersonMount.root;
+      const offHandGrip = config.twoHandGripSupported
+        ? createOffHandGripTarget(thirdPersonMount, config.attachment.gripOffset)
+        : null;
       firstPersonMount = createWeaponMount(
         firstPerson.scene,
         config.attachment,
@@ -633,6 +639,8 @@ export class Player {
         attachment: config.attachment,
         bladeHilt: thirdPersonMount.bladeHilt,
         bladeTip: thirdPersonMount.bladeTip,
+        twoHandGripSupported: config.twoHandGripSupported,
+        offHandGrip,
       };
       this.mountThirdPersonWeapon(
         this.visualRig.model,
@@ -912,6 +920,13 @@ export class Player {
                 : moving
                   ? canSprint ? 'Sprint' : 'Run'
                   : 'Idle';
+    if (this.visualRig instanceof GLTFCharacterRig) {
+      this.visualRig.setTwoHandGripTarget(
+        this.thirdPersonWeapon?.twoHandGripSupported
+          ? this.thirdPersonWeapon.offHandGrip
+          : null,
+      );
+    }
     this.visualRig.update(
       this.hitStopRemaining > 0 ? delta * 0.12 : delta,
       moving ? 1 : 0,

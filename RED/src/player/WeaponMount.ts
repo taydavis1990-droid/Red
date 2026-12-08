@@ -192,3 +192,11 @@ export function attachWeaponMount(mount: WeaponMount, socket: THREE.Object3D): v
   );
   socket.add(mount.root);
 }
+
+export function createOffHandGripTarget(mount: WeaponMount, gripOffset: number): THREE.Object3D {
+  const gripTarget = new THREE.Object3D();
+  gripTarget.name = 'OffHandGrip';
+  gripTarget.position.y = Math.min(gripOffset * 0.8, 0.22) / mount.worldScale;
+  mount.root.add(gripTarget);
+  return gripTarget;
+}

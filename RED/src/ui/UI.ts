@@ -417,7 +417,11 @@ export class UI {
       <div class="weapon-description">
         <span>${this.escape(weapon.rarity.toUpperCase())} · ${this.escape(weapon.category.toUpperCase())} · ${weapon.handedness.toUpperCase()}</span>
         <strong>${this.escape(weapon.displayName)}</strong>
-        <p>${this.escape(weapon.description)}${weapon.handedness === 'two-handed' ? ' Shared one-hand animations; second-hand grip is not rigged.' : ''}</p>
+        <p>${this.escape(weapon.description)}${weapon.handedness === 'two-handed'
+          ? weapon.twoHandGripSupported
+            ? ' Both hands stay on the grip during movement and attacks.'
+            : ' Shared one-hand animations; second-hand grip is not rigged.'
+          : ''}</p>
         <div class="weapon-stats">
           <span>DAMAGE <b>×${weapon.damageMultiplier.toFixed(2)}</b></span>
           <span>ATTACK SPEED <b>${weapon.attackSpeed.toFixed(2)}×</b></span>

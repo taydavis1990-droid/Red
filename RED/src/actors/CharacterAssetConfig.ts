@@ -42,6 +42,7 @@ export const PATCH_ANIMATED_KNIGHT: RiggedCharacterAssetConfig = {
     'forearm_L',
     'hand_L',
   ],
+  twoHandGripBoneNames: ['upperarm_L', 'forearm_L', 'hand_L'],
   rotationY: 0,
   rootBoneName: 'pelvis',
   inPlaceRootMotionClips: ['Jump'],
@@ -114,6 +115,7 @@ export const GRAB3D_DWARF: RiggedCharacterAssetConfig = {
     'RightForeArm',
     'RightHand',
   ],
+  twoHandGripBoneNames: ['LeftArm', 'LeftForeArm', 'LeftHand'],
   animations: {
     walk: 'walk',
     run: 'run',
