@@ -169,6 +169,8 @@ export class ElfMageRig implements CharacterRig {
     let shoulderAttackZ = 0;
     let forearmAttackX = 0;
     let forearmAttackY = 0;
+    let supportShoulderAttackY = 0;
+    let supportForearmAttackY = 0;
     let handAttackY = 0;
     let handAttackZ = 0;
     if (this.attackSequence === 0) {
@@ -180,6 +182,8 @@ export class ElfMageRig implements CharacterRig {
       shoulderAttackZ = 0.45 * swing * attackFade;
       forearmAttackX = (0.72 * anticipation - 1.15 * swing) * attackFade;
       forearmAttackY = -0.38 * swing * attackFade;
+      supportShoulderAttackY = (0.2 * anticipation - 0.65 * swing) * attackFade;
+      supportForearmAttackY = (0.12 * anticipation - 0.35 * swing) * attackFade;
       handAttackY = -0.28 * swing * attackFade;
       handAttackZ = 0.15 * swing * attackFade;
     } else if (this.attackSequence === 1) {
@@ -191,6 +195,8 @@ export class ElfMageRig implements CharacterRig {
       shoulderAttackZ = (0.2 * anticipation - 0.55 * swing) * attackFade;
       forearmAttackX = (0.6 * anticipation - 0.95 * swing) * attackFade;
       forearmAttackY = -0.65 * swing * attackFade;
+      supportShoulderAttackY = (-0.25 * anticipation + 0.7 * swing) * attackFade;
+      supportForearmAttackY = (-0.15 * anticipation + 0.4 * swing) * attackFade;
       handAttackY = 0.38 * swing * attackFade;
       handAttackZ = -0.25 * swing * attackFade;
     } else {
@@ -202,6 +208,8 @@ export class ElfMageRig implements CharacterRig {
       shoulderAttackZ = (-0.28 * anticipation + 0.35 * swing) * attackFade;
       forearmAttackX = (-0.25 * anticipation - 1.05 * swing) * attackFade;
       forearmAttackY = 0.45 * swing * attackFade;
+      supportShoulderAttackY = (0.35 * anticipation - 1 * swing) * attackFade;
+      supportForearmAttackY = (0.2 * anticipation - 0.55 * swing) * attackFade;
       handAttackY = -0.25 * swing * attackFade;
       handAttackZ = 0.32 * swing * attackFade;
     }
@@ -259,15 +267,15 @@ export class ElfMageRig implements CharacterRig {
     this.pose(
       'upperarm_L',
       -leftStep * 0.52 - 0.58 * jump - 0.5 * castPower
-        - 0.18 * castAnticipation - 0.28 * castRelease - 0.2 * dodge - 0.55 * swing * attackFade,
-      0,
+        - 0.18 * castAnticipation - 0.28 * castRelease - 0.2 * dodge - 0.8 * swing * attackFade,
+      supportShoulderAttackY,
       0.12 * block + 0.08 * castRelease,
     );
     this.pose(
       'forearm_L',
       -0.18 * Math.max(0, leftStep) - 0.3 * jump - 0.38 * castPower
-        - 0.12 * castAnticipation + 0.1 * castRelease + 0.32 * swing * attackFade,
-      0,
+        - 0.12 * castAnticipation + 0.1 * castRelease - 0.45 * swing * attackFade,
+      supportForearmAttackY,
       0.12 * block,
     );
     this.pose('hand_L', 0, 0, 0);

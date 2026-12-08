@@ -37,16 +37,24 @@ try {
     rig.model.updateMatrixWorld(true);
     const initialPosition = rig.weaponSocket.getWorldPosition(new THREE.Vector3());
     const initialRotation = rig.weaponSocket.getWorldQuaternion(new THREE.Quaternion());
+    const supportHand = rig.model.getObjectByName('hand_L');
+    assert.ok(supportHand instanceof THREE.Bone, 'Elf rig exposes its support-hand bone.');
+    const initialSupportHandPosition = supportHand.getWorldPosition(new THREE.Vector3());
     rig.update(1 / 60, 0, false, true, false, false, false, false, sequence);
     rig.update(0.25, 0, false, true, false, false, false, false, sequence);
     rig.model.updateMatrixWorld(true);
 
     const swingPosition = rig.weaponSocket.getWorldPosition(new THREE.Vector3());
     const swingRotation = rig.weaponSocket.getWorldQuaternion(new THREE.Quaternion());
+    const supportHandSwingPosition = supportHand.getWorldPosition(new THREE.Vector3());
+    const supportHandTravel = supportHandSwingPosition.distanceTo(initialSupportHandPosition);
     assert.ok(swingPosition.distanceTo(initialPosition) > 0.5,
       `Elf combo ${sequence + 1} moves the weapon hand through a visible swing arc`);
     assert.ok(2 * Math.acos(Math.abs(swingRotation.dot(initialRotation))) > 0.9,
       `Elf combo ${sequence + 1} rotates the weapon through a visible swing`);
+    assert.ok(supportHandTravel > 0.18,
+      `Elf combo ${sequence + 1} visibly moves the support arm during the sword swing ` +
+      `(travel ${supportHandTravel.toFixed(2)} m)`);
   }
 
   console.log('Elf Mage attack animation checks passed.');
