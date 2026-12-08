@@ -1123,20 +1123,22 @@ export class Game {
       healthBefore: null,
       healthAfter: null,
     };
-    if (attack.useWeaponSweep && currentPose) {
+    if (attack.useWeaponSweep) {
       const previousPose = attack.previousPose ?? currentPose;
-      const activeSweep = clipWeaponSweepToHitWindow(
-        previousPose,
-        currentPose,
-        frameStart,
-        frameEnd,
-        attack.hitStart,
-        attack.hitEnd,
-      );
+      const activeSweep = previousPose && currentPose
+        ? clipWeaponSweepToHitWindow(
+          previousPose,
+          currentPose,
+          frameStart,
+          frameEnd,
+          attack.hitStart,
+          attack.hitEnd,
+        )
+        : null;
+      let intersectedTargetVolume = false;
       if (activeSweep) {
         this.lastMeleeDebug.previousPose = activeSweep.previous;
         this.lastMeleeDebug.currentPose = activeSweep.current;
-        let intersectedTargetVolume = false;
         for (const creature of this.creatures?.creatures ?? []) {
           if (creature.mood === 'dead' || creature.mood === 'tamed' || attack.hitCreatures.has(creature)) {
             continue;
@@ -1157,36 +1159,32 @@ export class Game {
             continue;
           }
 
-          const firstHit = attack.hitCreatures.size === 0;
-          attack.hitCreatures.add(creature);
-          this.lastRegisteredHitCount = attack.hitCreatures.size;
-          const healthBefore = creature.health;
-          creature.takeDamage(attack.damage, hit.direction);
-          this.lastMeleeDebug = {
-            ...this.lastMeleeDebug,
-            target: creature.displayName,
-            collider: `${creature.collider.handle}`,
-            result: 'Accepted · damage submitted.',
-            damageSubmitted: attack.damage,
-            healthBefore,
-            healthAfter: creature.health,
-          };
-          this.addEruptionCharge(6);
-          this.spawnHitEffect(
-            creature.model.position.clone().add(new THREE.Vector3(0, creature.height * 0.55, 0)),
-            attack.sequence,
-            attack.heavy,
-          );
-          if (firstHit) player.cameraManager.triggerCombatImpact(attack.heavy);
-          this.ui.toastMessage(
-            `${attack.heavy ? 'Heavy' : 'Light'} combo ${attack.sequence + 1}/3 · ${creature.displayName} · ${Math.ceil(attack.damage)} damage`,
-          );
+          this.registerMeleeHit(attack, creature, hit.direction, true);
         }
-        if (!intersectedTargetVolume) {
-          this.lastMeleeDebug.result = 'Missed: swept blade did not intersect any target volume.';
+      }
+      if (attack.hitCreatures.size === 0 && activeTimeOverlap) {
+        const target = this.selectLegacyMeleeTarget();
+        if (target) {
+          const hit = this.getMeleeHitDirection(target, target.weaponHitCapsule);
+          if (hit.direction) {
+            this.registerMeleeHit(attack, target, hit.direction, true);
+          } else {
+            this.lastMeleeDebug = {
+              ...this.lastMeleeDebug,
+              target: target.displayName,
+              collider: `${target.collider.handle}`,
+              result: `Rejected: ${hit.reason}`,
+            };
+          }
         }
-      } else if (activeTimeOverlap) {
-        this.lastMeleeDebug.result = 'Active frame had no clipped blade sweep.';
+      }
+      if (attack.hitCreatures.size === 0 && activeTimeOverlap
+        && !this.lastMeleeDebug.result.startsWith('Rejected:')) {
+        if (activeSweep && !intersectedTargetVolume) {
+          this.lastMeleeDebug.result = 'Missed: swept blade did not intersect a target; no in-range fallback target.';
+        } else if (!activeSweep) {
+          this.lastMeleeDebug.result = 'Active frame had no clipped blade sweep or in-range fallback target.';
+        }
       }
     } else if (activeTimeOverlap && !attack.legacyResolved) {
       attack.legacyResolved = true;
@@ -1194,29 +1192,7 @@ export class Game {
       if (target && target.mood !== 'dead' && target.mood !== 'tamed') {
         const hit = this.getMeleeHitDirection(target, target.weaponHitCapsule);
         if (hit.direction) {
-          attack.hitCreatures.add(target);
-          this.lastRegisteredHitCount = attack.hitCreatures.size;
-          const healthBefore = target.health;
-          target.takeDamage(attack.damage, hit.direction);
-          this.lastMeleeDebug = {
-            ...this.lastMeleeDebug,
-            target: target.displayName,
-            collider: `${target.collider.handle}`,
-            result: 'Accepted · damage submitted.',
-            damageSubmitted: attack.damage,
-            healthBefore,
-            healthAfter: target.health,
-          };
-          this.addEruptionCharge(6);
-          this.spawnHitEffect(
-            target.model.position.clone().add(new THREE.Vector3(0, target.height * 0.55, 0)),
-            attack.sequence,
-            attack.heavy,
-          );
-          if (attack.heavy) player.cameraManager.triggerCombatImpact(true);
-          this.ui.toastMessage(
-            `${attack.heavy ? 'Heavy' : 'Light'} combo ${attack.sequence + 1}/3 · ${target.displayName} · ${Math.ceil(attack.damage)} damage`,
-          );
+          this.registerMeleeHit(attack, target, hit.direction, attack.heavy);
         } else {
           this.lastMeleeDebug = {
             ...this.lastMeleeDebug,
@@ -1237,6 +1213,40 @@ export class Game {
       }
       this.pendingAttack = null;
     }
+  }
+
+  private registerMeleeHit(
+    attack: PendingAttack,
+    target: Creature,
+    direction: THREE.Vector3,
+    triggerImpact: boolean,
+  ): void {
+    const player = this.player;
+    if (!player) return;
+    const firstHit = attack.hitCreatures.size === 0;
+    attack.hitCreatures.add(target);
+    this.lastRegisteredHitCount = attack.hitCreatures.size;
+    const healthBefore = target.health;
+    target.takeDamage(attack.damage, direction);
+    this.lastMeleeDebug = {
+      ...this.lastMeleeDebug,
+      target: target.displayName,
+      collider: `${target.collider.handle}`,
+      result: 'Accepted · damage submitted.',
+      damageSubmitted: attack.damage,
+      healthBefore,
+      healthAfter: target.health,
+    };
+    this.addEruptionCharge(6);
+    this.spawnHitEffect(
+      target.model.position.clone().add(new THREE.Vector3(0, target.height * 0.55, 0)),
+      attack.sequence,
+      attack.heavy,
+    );
+    if (triggerImpact && firstHit) player.cameraManager.triggerCombatImpact(attack.heavy);
+    this.ui.toastMessage(
+      `${attack.heavy ? 'Heavy' : 'Light'} combo ${attack.sequence + 1}/3 · ${target.displayName} · ${Math.ceil(attack.damage)} damage`,
+    );
   }
 
   private updateCombatDebug(player: Player): void {
