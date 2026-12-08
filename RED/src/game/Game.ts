@@ -998,7 +998,7 @@ export class Game {
 
   private getMeleeRange(target: Creature): number {
     const player = this.player;
-    const baseRange = target.bossId ? Math.max(2.8, target.height * 1.2) : 2.8;
+    const baseRange = target.bossId ? Math.max(3.2, target.height * 1.2) : 3.2;
     return baseRange * (player ? getWeaponReachMultiplier(player.character.equipment) : 1);
   }
 

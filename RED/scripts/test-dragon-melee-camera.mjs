@@ -104,8 +104,9 @@ try {
     try {
       assert.equal(manager.lastObstruction, null,
         `the third-person camera ignores ${kind} colliders instead of zooming in.`);
-      assert.ok(camera.position.distanceTo(new THREE.Vector3(0, 1.05, 0)) > 4.7,
-        `the camera keeps its full follow distance around ${kind} colliders.`);
+      const cameraDistance = camera.position.distanceTo(new THREE.Vector3(0, 1.05, 0));
+      assert.ok(cameraDistance > 4.8 && cameraDistance < 5.1,
+        `the camera keeps a closer, consistent follow distance around ${kind} colliders.`);
     } finally {
       world.free();
     }

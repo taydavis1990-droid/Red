@@ -55,7 +55,7 @@ export class CameraManager {
       this.lastObstruction = null;
       return;
     }
-    const distance = 4.8;
+    const distance = 4;
     this.offset.set(
       Math.sin(this.yaw) * Math.cos(this.pitch) * distance,
       thirdPersonHeight - Math.sin(this.pitch) * distance,

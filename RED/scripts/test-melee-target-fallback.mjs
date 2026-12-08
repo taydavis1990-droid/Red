@@ -10,7 +10,11 @@ const server = await createServer({
 });
 
 try {
-  const { Game } = await server.ssrLoadModule('/src/game/Game.ts');
+  const [{ Game }, RAPIER] = await Promise.all([
+    server.ssrLoadModule('/src/game/Game.ts'),
+    server.ssrLoadModule('@dimforge/rapier3d-compat'),
+  ]);
+  await RAPIER.init();
 
   const runAttack = (bladePose, selectTarget = true) => {
     const target = {
@@ -117,6 +121,108 @@ try {
     'attacks do not damage enemies when no valid fallback target is selected');
   assert.match(noTarget.notices.at(-1), /Miss/,
     'an attack with no valid target is still reported as a miss');
+
+  const world = new RAPIER.World(new RAPIER.Vector3(0, -9.81, 0));
+  const playerBody = world.createRigidBody(
+    RAPIER.RigidBodyDesc.fixed().setTranslation(0, 0.9, 0),
+  );
+  const playerCollider = world.createCollider(
+    RAPIER.ColliderDesc.capsule(0.52, 0.38),
+    playerBody,
+  );
+  const enemyBody = world.createRigidBody(
+    RAPIER.RigidBodyDesc.fixed().setTranslation(0, 0.64, -3.1),
+  );
+  enemyBody.userData = { kind: 'creature', label: 'Nearby Wolf' };
+  const enemyCollider = world.createCollider(
+    RAPIER.ColliderDesc.capsule(0.26, 0.38),
+    enemyBody,
+  );
+  const enemy = {
+    collider: enemyCollider,
+    displayName: 'Nearby Wolf',
+    height: 1.35,
+    health: 62,
+    maxHealth: 62,
+    mood: 'hostile',
+    model: { position: new THREE.Vector3(0, 0, -3.1) },
+    weaponHitCapsule: {
+      start: new THREE.Vector3(0, 0.38, -3.1),
+      end: new THREE.Vector3(0, 0.9, -3.1),
+      radius: 0.38,
+    },
+    weaponHitCapsules: [{
+      start: new THREE.Vector3(0, 0.38, -3.1),
+      end: new THREE.Vector3(0, 0.9, -3.1),
+      radius: 0.38,
+    }],
+    takeDamage(damage) {
+      this.health -= damage;
+    },
+  };
+  const realPlayer = {
+    blocking: false,
+    isDodging: false,
+    isHitReacting: false,
+    health: 100,
+    character: { equipment: ['Worn sword'] },
+    collider: playerCollider,
+    model: { position: new THREE.Vector3() },
+    cameraManager: { yaw: 0, triggerCombatImpact() {} },
+    weaponBladePose: () => distantPose,
+  };
+  const realGame = Object.create(Game.prototype);
+  const realNotices = [];
+  Object.assign(realGame, {
+    player: realPlayer,
+    physics: world,
+    creatures: { creatures: [enemy] },
+    pendingAttack: {
+      damage: 20,
+      sequence: 0,
+      heavy: false,
+      elapsed: 0,
+      hitStart: 0.05,
+      hitEnd: 0.12,
+      previousPose: distantPose,
+      useWeaponSweep: true,
+      legacyTarget: null,
+      legacyResolved: false,
+      hitCreatures: new Set(),
+    },
+    lastRegisteredHitCount: 0,
+    lastAttackElapsed: 0,
+    lastMeleeDebug: {
+      attack: 'light',
+      weapon: 'Worn sword',
+      hitWindow: 'inactive',
+      previousPose: distantPose,
+      currentPose: distantPose,
+      target: 'none',
+      collider: 'none',
+      result: 'Waiting for active hit window.',
+      damageSubmitted: 0,
+      healthBefore: null,
+      healthAfter: null,
+    },
+    ui: { toastMessage: (message) => realNotices.push(message) },
+    addEruptionCharge() {},
+    spawnHitEffect() {},
+  });
+  try {
+    world.step();
+    assert.ok(realGame.selectLegacyMeleeTarget() === enemy,
+      'the runtime reach, facing, and Rapier line-of-sight filters accept an enemy 3.1 m ahead');
+    realGame.updatePendingAttack(0.15);
+    assert.equal(enemy.health, enemy.maxHealth - 20,
+      'a missed blade sweep damages a nearby hostile through runtime hit filters');
+    assert.match(realGame.lastMeleeDebug.result, /Accepted/,
+      'the runtime diagnostics record the hostile as hit');
+    assert.match(realNotices.at(-1), /Nearby Wolf/,
+      'the runtime shows a successful hit notification');
+  } finally {
+    world.free();
+  }
 
   console.log('Melee target fallback checks passed.');
 } finally {
