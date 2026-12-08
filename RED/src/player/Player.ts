@@ -634,7 +634,7 @@ export class Player {
         ? createOffHandGripTarget(
           thirdPersonMount,
           config.attachment.gripOffset,
-          this.character.race === 'Dwarf' && config.category === 'axe' ? 0.16 : 0.22,
+          this.character.race === 'Dwarf' && config.category === 'axe' ? 0.2 : 0.22,
           this.character.race === 'Dwarf' && config.category === 'axe',
         )
         : null;

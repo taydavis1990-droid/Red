@@ -99,7 +99,7 @@ export function getAxeMountOrientation(
 ): THREE.Quaternion {
   const rigRotation = rig.getWorldQuaternion(new THREE.Quaternion());
   const socketInverse = socket.getWorldQuaternion(new THREE.Quaternion()).invert();
-  const targetShaft = new THREE.Vector3(0, 1, 0)
+  const targetShaft = new THREE.Vector3(0.45, 0.82, 0.35).normalize()
     .applyQuaternion(rigRotation)
     .applyQuaternion(socketInverse);
   const targetHead = new THREE.Vector3(0, 0, 1)

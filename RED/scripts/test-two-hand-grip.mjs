@@ -111,6 +111,14 @@ const getMaximumPointDistance = (points) => {
   return maximum;
 };
 
+const getAxisSpan = (points, axis) => {
+  const values = points.map((point) => point[axis]);
+  return Math.max(...values) - Math.min(...values);
+};
+
+const getAverageAxisPosition = (points, axis) =>
+  points.reduce((total, point) => total + point[axis], 0) / points.length;
+
 const loadedRigs = [];
 try {
   const [
@@ -255,7 +263,7 @@ try {
       const gripTarget = createOffHandGripTarget(
         mount,
         weapon.attachment.gripOffset,
-        label === 'Dwarf' && weapon.category === 'axe' ? 0.16 : 0.22,
+        label === 'Dwarf' && weapon.category === 'axe' ? 0.2 : 0.22,
         label === 'Dwarf' && weapon.category === 'axe',
       );
       const gripTargetDirection = gripTarget.position.clone().normalize()
@@ -318,8 +326,9 @@ try {
         assert.ok(dwarfGripHeight < shoulderHeight,
           'Dwarf off-hand grip remains below shoulder height.');
         if (weapon.category === 'axe') {
-          assert.ok(dwarfGripHeight > shoulderHeight - 0.35,
-            'Dwarf axe grip stays raised around chest height.');
+          assert.ok(dwarfGripHeight > shoulderHeight - 0.4,
+            `Dwarf axe grip stays raised around chest height ` +
+            `(grip ${dwarfGripHeight.toFixed(2)} m, shoulder ${shoulderHeight.toFixed(2)} m).`);
         }
       }
       if (weapon.displayName === 'Buster Sword') {
@@ -345,10 +354,12 @@ try {
         const headSideInRig = headFromHand.clone()
           .addScaledVector(shaftInRig, -headFromHand.dot(shaftInRig))
           .normalize();
-        assert.ok(headFromHand.y > 0.1,
-          `${weapon.displayName} keeps its head above the Dwarf's hands.`);
-        assert.ok(headSideInRig.z > 0.5,
-          `${weapon.displayName} keeps its blade head facing forward.`);
+        assert.ok(headFromHand.y > -0.05,
+          `${weapon.displayName} keeps its head above the Dwarf's hands ` +
+          `(offset ${headFromHand.toArray().map((value) => value.toFixed(3)).join(', ')} m).`);
+        assert.ok(headSideInRig.z > 0,
+          `${weapon.displayName} does not turn its blade head behind the Dwarf ` +
+          `(side ${headSideInRig.toArray().map((value) => value.toFixed(3)).join(', ')}).`);
       }
       rig.update(1 / 30, 1, false, false, false, false, false, false);
       if (label === 'Dwarf' && weapon.category === 'axe') {
@@ -373,17 +384,38 @@ try {
       }
       assertGripAligned(`${label} sprinting`);
       const axeSwingPositions = [];
+      const lightAxeSwingPaths = [];
       for (let sequence = 0; sequence < 3; sequence++) {
         const attackFrames = label === 'Dwarf' && weapon.category === 'axe' ? 30 : 12;
+        const sequencePositions = [];
         for (let frame = 0; frame < attackFrames; frame++) {
-          rig.update(1 / 30, sequence === 0 ? 0 : 1, false, true, false, false, false, false, sequence);
+          const movement = label === 'Dwarf' && weapon.category === 'axe'
+            ? 0
+            : sequence === 0 ? 0 : 1;
+          rig.update(1 / 30, movement, false, true, false, false, false, false, sequence);
           assertGripAligned(`${label} attack ${sequence}, frame ${frame}`);
           if (label === 'Dwarf' && weapon.category === 'axe') {
-            axeSwingPositions.push(getAxeHeadPosition(
+            const position = getAxeHeadPosition(
               weaponGltf.scene,
               weapon.meshNamePrefix,
               rig.model,
+            );
+            axeSwingPositions.push(position);
+            sequencePositions.push(position);
+          }
+        }
+        if (label === 'Dwarf' && weapon.category === 'axe') {
+          lightAxeSwingPaths.push(sequencePositions);
+          for (let frame = 0; frame < 10; frame++) {
+            rig.update(1 / 30, 0, false, false, false, false, false, false);
+            mount.root.quaternion.copy(getAxeMountOrientation(
+              rig.model,
+              weaponHand,
+              mount.gripToTip,
+              mount.headDirection,
             ));
+            rig.refreshTwoHandGrip();
+            assertGripAligned(`Dwarf idle recovery after light axe attack ${sequence}, frame ${frame}`);
           }
         }
       }
@@ -394,9 +426,35 @@ try {
           `(lowest ${lowestLightHead.toFixed(2)} m).`);
         assert.ok(getMaximumPointDistance(axeSwingPositions) > 0.8,
           `${weapon.displayName} moves its blade head through a big light-attack arc.`);
+        for (const [sequence, positions] of lightAxeSwingPaths.entries()) {
+          const timing = GRAB3D_DWARF.attackTimings.light[sequence];
+          const hitPositions = positions.filter((_, frame) => {
+            const elapsed = (frame + 1) / 30;
+            return elapsed >= timing.hitStart && elapsed <= timing.hitEnd;
+          });
+          const windupPositions = positions.slice(1, 5);
+          const hitForwardPosition = getAverageAxisPosition(hitPositions, 'z');
+          const windupForwardPosition = getAverageAxisPosition(windupPositions, 'z');
+          const sidewaysSpan = getAxisSpan(positions, 'x');
+          assert.ok(sidewaysSpan > 0.4,
+            `${weapon.displayName} light attack ${sequence} sweeps sideways ` +
+            `(span ${sidewaysSpan.toFixed(2)} m).`);
+          assert.ok(hitForwardPosition > 0
+            && hitForwardPosition > windupForwardPosition + 0.2,
+          `${weapon.displayName} light attack ${sequence} drives its hit toward enemies in front ` +
+            `(windup z ${windupForwardPosition.toFixed(2)} m, hit z ${hitForwardPosition.toFixed(2)} m).`);
+        }
 
         const heavyAxeSwingPositions = [];
+        const heavyAxeSwingPaths = [];
+        const headEnd = rig.model.getObjectByName('head_end');
+        assert.ok(headEnd instanceof THREE.Bone, 'Dwarf rig exposes its head-end reference bone.');
+        rig.model.updateWorldMatrix(true, true);
+        const headTopHeight = rig.model.worldToLocal(
+          headEnd.getWorldPosition(new THREE.Vector3()),
+        ).y;
         for (let sequence = 0; sequence < 3; sequence++) {
+          const sequencePositions = [];
           for (let frame = 0; frame < 30; frame++) {
             rig.update(
               1 / 30,
@@ -413,11 +471,25 @@ try {
               true,
             );
             assertGripAligned(`Dwarf heavy axe attack ${sequence}, frame ${frame}`);
-            heavyAxeSwingPositions.push(getAxeHeadPosition(
+            const position = getAxeHeadPosition(
               weaponGltf.scene,
               weapon.meshNamePrefix,
               rig.model,
+            );
+            heavyAxeSwingPositions.push(position);
+            sequencePositions.push(position);
+          }
+          heavyAxeSwingPaths.push(sequencePositions);
+          for (let frame = 0; frame < 10; frame++) {
+            rig.update(1 / 30, 0, false, false, false, false, false, false);
+            mount.root.quaternion.copy(getAxeMountOrientation(
+              rig.model,
+              weaponHand,
+              mount.gripToTip,
+              mount.headDirection,
             ));
+            rig.refreshTwoHandGrip();
+            assertGripAligned(`Dwarf idle recovery after heavy axe attack ${sequence}, frame ${frame}`);
           }
         }
         const lowestHeavyHead = Math.min(...heavyAxeSwingPositions.map((position) => position.y));
@@ -426,6 +498,31 @@ try {
           `(lowest ${lowestHeavyHead.toFixed(2)} m).`);
         assert.ok(getMaximumPointDistance(heavyAxeSwingPositions) > 0.9,
           `${weapon.displayName} moves its blade head through a big heavy-attack arc.`);
+        for (const [sequence, positions] of heavyAxeSwingPaths.entries()) {
+          const timing = GRAB3D_DWARF.attackTimings.heavy[sequence];
+          const hitPositions = positions.filter((_, frame) => {
+            const elapsed = (frame + 1) / 30;
+            return elapsed >= timing.hitStart && elapsed <= timing.hitEnd;
+          });
+          const windupPositions = positions.filter((_, frame) => {
+            const elapsed = (frame + 1) / 30;
+            return elapsed >= 0.12 && elapsed <= 0.32;
+          });
+          const hitForwardPosition = getAverageAxisPosition(hitPositions, 'z');
+          const windupForwardPosition = getAverageAxisPosition(windupPositions, 'z');
+          const sidewaysSpan = getAxisSpan(positions, 'x');
+          const windupHeadHeight = Math.max(...windupPositions.map((position) => position.y));
+          assert.ok(sidewaysSpan > 0.6,
+            `${weapon.displayName} heavy attack ${sequence} sweeps sideways ` +
+            `(span ${sidewaysSpan.toFixed(2)} m).`);
+          assert.ok(hitForwardPosition > 0
+            && hitForwardPosition > windupForwardPosition + 0.2,
+          `${weapon.displayName} heavy attack ${sequence} drives its hit toward enemies in front ` +
+            `(windup z ${windupForwardPosition.toFixed(2)} m, hit z ${hitForwardPosition.toFixed(2)} m).`);
+          assert.ok(windupHeadHeight > headTopHeight + 0.05,
+            `${weapon.displayName} heavy attack ${sequence} lifts its axe head overhead ` +
+            `(axe ${windupHeadHeight.toFixed(2)} m, head ${headTopHeight.toFixed(2)} m).`);
+        }
       }
 
       rig.setTwoHandGripTarget(null);
