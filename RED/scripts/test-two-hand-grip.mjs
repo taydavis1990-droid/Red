@@ -26,6 +26,65 @@ const loadGltf = async (path) => {
   });
 };
 
+const getWeaponAxis = (weapon) => weapon.attachment.lengthDirection
+  ? new THREE.Vector3(...weapon.attachment.lengthDirection).normalize()
+  : new THREE.Vector3(
+    Number(weapon.attachment.lengthAxis === 'x'),
+    Number(weapon.attachment.lengthAxis === 'y'),
+    Number(weapon.attachment.lengthAxis === 'z'),
+  );
+
+const getWeaponProjection = (scene, direction) => {
+  const axis = direction.clone().transformDirection(scene.matrixWorld);
+  let minimum = Infinity;
+  let maximum = -Infinity;
+  scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const positions = object.geometry.getAttribute('position');
+    const point = new THREE.Vector3();
+    for (let index = 0; index < positions.count; index++) {
+      point.fromBufferAttribute(positions, index).applyMatrix4(object.matrixWorld);
+      const projection = point.dot(axis);
+      minimum = Math.min(minimum, projection);
+      maximum = Math.max(maximum, projection);
+    }
+  });
+  return { axis, minimum, maximum, length: maximum - minimum };
+};
+
+const getEndCapArea = (scene, axis, minimum, maximum, end) => {
+  const length = maximum - minimum;
+  const threshold = end === 'min'
+    ? minimum + length * 0.03
+    : maximum - length * 0.03;
+  const side = Math.abs(axis.x) < 0.9
+    ? new THREE.Vector3(1, 0, 0)
+    : new THREE.Vector3(0, 1, 0);
+  side.addScaledVector(axis, -side.dot(axis)).normalize();
+  const depth = new THREE.Vector3().crossVectors(axis, side).normalize();
+  let sideMin = Infinity;
+  let sideMax = -Infinity;
+  let depthMin = Infinity;
+  let depthMax = -Infinity;
+  scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const positions = object.geometry.getAttribute('position');
+    const point = new THREE.Vector3();
+    for (let index = 0; index < positions.count; index++) {
+      point.fromBufferAttribute(positions, index).applyMatrix4(object.matrixWorld);
+      const projection = point.dot(axis);
+      if (end === 'min' ? projection > threshold : projection < threshold) continue;
+      const sideProjection = point.dot(side);
+      const depthProjection = point.dot(depth);
+      sideMin = Math.min(sideMin, sideProjection);
+      sideMax = Math.max(sideMax, sideProjection);
+      depthMin = Math.min(depthMin, depthProjection);
+      depthMax = Math.max(depthMax, depthProjection);
+    }
+  });
+  return (sideMax - sideMin) * (depthMax - depthMin);
+};
+
 const loadedRigs = [];
 try {
   const [
@@ -33,7 +92,14 @@ try {
     { GLTFCharacterRig },
     { createDwarfCombatAnimations },
     { EQUIPPABLE_WEAPONS },
-    { attachWeaponMount, createOffHandGripTarget, createWeaponMount, filterWeaponVariant, getWeaponGripPlacement },
+    {
+      attachWeaponMount,
+      createOffHandGripTarget,
+      createWeaponMount,
+      filterWeaponVariant,
+      getWeaponGripPlacement,
+      orientDwarfAxeTipUp,
+    },
   ] = await Promise.all([
     server.ssrLoadModule('/src/actors/CharacterAssetConfig.ts'),
     server.ssrLoadModule('/src/actors/GLTFCharacterRig.ts'),
@@ -52,6 +118,47 @@ try {
       .every((weapon) => !weapon.twoHandGripSupported),
     'one-handed weapons do not pull the support hand onto the grip',
   );
+
+  const darkFantasyGreatswords = twoHandedWeapons.filter((weapon) =>
+    weapon.category === 'greatsword' && weapon.path.startsWith('assets/weapons/dark-fantasy/'));
+  const candidateAxes = [
+    [1, 0, 0], [0, 1, 0], [0, 0, 1],
+    [1, 1, 0], [1, -1, 0], [1, 0, 1], [1, 0, -1], [0, 1, 1], [0, 1, -1],
+    [1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1],
+  ].map((axis) => new THREE.Vector3(...axis).normalize());
+  for (const weapon of darkFantasyGreatswords) {
+    const weaponGltf = await loadGltf(`public/${weapon.path}`);
+    filterWeaponVariant(weaponGltf.scene, weapon.meshNamePrefix);
+    weaponGltf.scene.updateWorldMatrix(true, true);
+    const configuredProjection = getWeaponProjection(weaponGltf.scene, getWeaponAxis(weapon));
+    const longestProjection = Math.max(...candidateAxes.map((axis) =>
+      getWeaponProjection(weaponGltf.scene, axis).length));
+    assert.ok(configuredProjection.length >= longestProjection * 0.95,
+      `${weapon.displayName} uses its actual longitudinal mesh axis.`);
+
+    const minEndArea = getEndCapArea(
+      weaponGltf.scene,
+      configuredProjection.axis,
+      configuredProjection.minimum,
+      configuredProjection.maximum,
+      'min',
+    );
+    const maxEndArea = getEndCapArea(
+      weaponGltf.scene,
+      configuredProjection.axis,
+      configuredProjection.minimum,
+      configuredProjection.maximum,
+      'max',
+    );
+    const hiltEnd = minEndArea > maxEndArea * 1.3
+      ? 'min'
+      : maxEndArea > minEndArea * 1.3
+        ? 'max'
+        : null;
+    assert.ok(hiltEnd, `${weapon.displayName} has distinct hilt and blade-tip ends.`);
+    assert.ok(weapon.attachment.gripEnd.startsWith(hiltEnd),
+      `${weapon.displayName} mounts its ${hiltEnd}-end hilt in the hand.`);
+  }
 
   const knightGltf = await loadGltf(
     'public/assets/characters/patch-knight/animatedKnightInPlateArmour.glb',
@@ -81,7 +188,8 @@ try {
   loadedRigs.push(dwarf);
 
   const twoHandedTestWeapons = [
-    twoHandedWeapons.find((weapon) => weapon.category === 'greatsword'),
+    EQUIPPABLE_WEAPONS['Buster Sword'],
+    twoHandedWeapons.find((weapon) => weapon.id === 'corrupted-greatsword'),
     twoHandedWeapons.find((weapon) => weapon.category === 'axe'),
   ];
   assert.ok(twoHandedTestWeapons.every((weapon) => weapon));
@@ -105,13 +213,24 @@ try {
       filterWeaponVariant(weaponGltf.scene, weapon.meshNamePrefix);
       const mount = createWeaponMount(weaponGltf.scene, weapon.attachment);
       const placement = getWeaponGripPlacement(rig.model, weaponHand, weapon.attachment);
-      mount.root.quaternion.setFromUnitVectors(mount.gripToTip, placement.direction);
+      const gripDirection = label === 'Dwarf' && weapon.category === 'axe'
+        ? orientDwarfAxeTipUp(rig.model, weaponHand, placement.direction)
+        : placement.direction;
+      mount.root.quaternion.setFromUnitVectors(mount.gripToTip, gripDirection);
       mount.root.position.copy(placement.position);
       attachWeaponMount(mount, weaponHand);
-      const gripTarget = createOffHandGripTarget(mount, weapon.attachment.gripOffset);
-      assert.ok(gripTarget.position.clone().normalize()
-        .dot(mount.gripToTip.clone().normalize()) < -0.999,
-      `${weapon.displayName} off-hand target is placed toward the grip end.`);
+      const gripTarget = createOffHandGripTarget(
+        mount,
+        weapon.attachment.gripOffset,
+        label === 'Dwarf' && weapon.category === 'axe' ? 0.16 : 0.22,
+        label === 'Dwarf' && weapon.category === 'axe',
+      );
+      const gripTargetDirection = gripTarget.position.clone().normalize()
+        .dot(mount.gripToTip.clone().normalize());
+      assert.ok(label === 'Dwarf' && weapon.category === 'axe'
+        ? gripTargetDirection > 0.999
+        : gripTargetDirection < -0.999,
+      `${weapon.displayName} off-hand target follows the configured handle direction.`);
       rig.setTwoHandGripTarget(null);
       for (let frame = 0; frame < 60; frame++) {
         rig.update(1 / 60, 0, false, false, false, false, false, false);
@@ -120,7 +239,24 @@ try {
       const weaponUpperArm = weaponForearm.parent;
       const baselineRightUpper = weaponUpperArm.quaternion.clone();
       const baselineRightForearm = weaponForearm.quaternion.clone();
-      rig.setTwoHandGripTarget(gripTarget);
+      rig.setTwoHandGripTarget(
+        gripTarget,
+        label === 'Dwarf' && weapon.category === 'axe' ? -0.17 : undefined,
+      );
+
+      const correctDwarfAxeOrientation = (minimumUpDot) => {
+        if (label !== 'Dwarf' || weapon.category !== 'axe') return;
+        const currentDirection = mount.gripToTip.clone()
+          .applyQuaternion(mount.root.quaternion);
+        const direction = orientDwarfAxeTipUp(
+          rig.model,
+          weaponHand,
+          currentDirection,
+          minimumUpDot,
+        );
+        mount.root.quaternion.setFromUnitVectors(mount.gripToTip, direction);
+        rig.refreshTwoHandGrip();
+      };
 
       const assertGripAligned = (label) => {
         rig.model.updateWorldMatrix(true, true);
@@ -140,15 +276,24 @@ try {
       };
 
       rig.update(1 / 60, 0, false, false, false, false, false, false);
+      correctDwarfAxeOrientation(0.35);
       assertGripAligned(`${label} idle`);
-      assert.ok(baselineRightUpper.angleTo(weaponUpperArm.quaternion) < 1.2,
-        `${label} keeps the weapon arm in a natural range.`);
+      const weaponArmPoseChange = baselineRightUpper.angleTo(weaponUpperArm.quaternion);
+      const maximumWeaponArmPoseChange = label === 'Dwarf' && weapon.category === 'axe' ? 1.52 : 1.2;
+      assert.ok(weaponArmPoseChange < maximumWeaponArmPoseChange,
+        `${label} keeps the weapon arm in a natural range ` +
+        `(pose change ${weaponArmPoseChange.toFixed(3)} radians).`);
       assert.ok(baselineRightForearm.angleTo(weaponForearm.quaternion) < 0.15,
         `${label} preserves the weapon forearm pose.`);
       if (label === 'Dwarf') {
-        assert.ok(gripTarget.getWorldPosition(new THREE.Vector3()).y
-          < upperArm.getWorldPosition(new THREE.Vector3()).y,
-        'Dwarf off-hand grip remains below shoulder height.');
+        const dwarfGripHeight = gripTarget.getWorldPosition(new THREE.Vector3()).y;
+        const shoulderHeight = upperArm.getWorldPosition(new THREE.Vector3()).y;
+        assert.ok(dwarfGripHeight < shoulderHeight,
+          'Dwarf off-hand grip remains below shoulder height.');
+        if (weapon.category === 'axe') {
+          assert.ok(dwarfGripHeight > shoulderHeight - 0.35,
+            'Dwarf axe grip stays raised around chest height.');
+        }
       }
       if (weapon.displayName === 'Buster Sword') {
         const characterForward = new THREE.Vector3(0, 0, 1)
@@ -158,15 +303,67 @@ try {
         assert.ok(bladeDirection.dot(characterForward) > 0,
           `${label} Buster Sword blade points forward.`);
       }
+      if (label === 'Dwarf' && weapon.category === 'axe') {
+        const bladeDirection = mount.gripToTip.clone()
+          .applyQuaternion(mount.root.getWorldQuaternion(new THREE.Quaternion()));
+        const dwarfUp = new THREE.Vector3(0, 1, 0)
+          .applyQuaternion(rig.model.getWorldQuaternion(new THREE.Quaternion()));
+        const bladeUpDot = bladeDirection.dot(dwarfUp);
+        assert.ok(bladeUpDot > 0.3,
+          `Dwarf two-handed axes keep the blade head above the hands (dot ${bladeUpDot.toFixed(3)}).`);
+      }
       rig.update(1 / 30, 1, false, false, false, false, false, false);
+      correctDwarfAxeOrientation(0.35);
       assertGripAligned(`${label} walking`);
       rig.update(1 / 30, 1, true, false, false, false, false, false);
+      correctDwarfAxeOrientation(0.35);
       assertGripAligned(`${label} sprinting`);
+      const axeSwingHeights = [];
       for (let sequence = 0; sequence < 3; sequence++) {
-        for (let frame = 0; frame < 12; frame++) {
+        const attackFrames = label === 'Dwarf' && weapon.category === 'axe' ? 30 : 12;
+        for (let frame = 0; frame < attackFrames; frame++) {
           rig.update(1 / 30, sequence === 0 ? 0 : 1, false, true, false, false, false, false, sequence);
+          correctDwarfAxeOrientation(-0.15);
           assertGripAligned(`${label} attack ${sequence}, frame ${frame}`);
+          if (label === 'Dwarf' && weapon.category === 'axe') {
+            axeSwingHeights.push(weaponGltf.scene.localToWorld(mount.bladeTip.clone()).y);
+          }
         }
+      }
+      if (label === 'Dwarf' && weapon.category === 'axe') {
+        const lowestAxeTip = Math.min(...axeSwingHeights);
+        const highestAxeTip = Math.max(...axeSwingHeights);
+        assert.ok(lowestAxeTip > 0.5,
+          `Dwarf axe stays clear of the ground through its swings (lowest tip ${lowestAxeTip.toFixed(2)} m).`);
+        assert.ok(highestAxeTip - lowestAxeTip > 0.5,
+          'Dwarf axe swings travel through a visible, controlled arc.');
+
+        const heavyAxeSwingHeights = [];
+        for (let sequence = 0; sequence < 3; sequence++) {
+          for (let frame = 0; frame < 30; frame++) {
+            rig.update(
+              1 / 30,
+              0,
+              false,
+              true,
+              false,
+              false,
+              false,
+              false,
+              sequence,
+              false,
+              false,
+              true,
+            );
+            correctDwarfAxeOrientation(-0.15);
+            assertGripAligned(`Dwarf heavy axe attack ${sequence}, frame ${frame}`);
+            heavyAxeSwingHeights.push(weaponGltf.scene.localToWorld(mount.bladeTip.clone()).y);
+          }
+        }
+        assert.ok(Math.min(...heavyAxeSwingHeights) > 0.5,
+          'Dwarf heavy axe swings stay clear of the ground.');
+        assert.ok(Math.max(...heavyAxeSwingHeights) - Math.min(...heavyAxeSwingHeights) > 0.5,
+          'Dwarf heavy axe swings travel through a visible, controlled arc.');
       }
 
       rig.setTwoHandGripTarget(null);

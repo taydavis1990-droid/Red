@@ -90,6 +90,24 @@ export function getWeaponGripPlacement(
   };
 }
 
+export function orientDwarfAxeTipUp(
+  rig: THREE.Object3D,
+  socket: THREE.Object3D,
+  direction: THREE.Vector3,
+  minimumUpDot = 0.98,
+): THREE.Vector3 {
+  const rigRotation = rig.getWorldQuaternion(new THREE.Quaternion());
+  const socketRotation = socket.getWorldQuaternion(new THREE.Quaternion());
+  const directionInRig = direction.clone()
+    .applyQuaternion(socketRotation)
+    .applyQuaternion(rigRotation.clone().invert());
+  directionInRig.y = Math.max(directionInRig.y, minimumUpDot);
+  return directionInRig.normalize()
+    .applyQuaternion(rigRotation)
+    .applyQuaternion(socketRotation.clone().invert())
+    .normalize();
+}
+
 export function filterWeaponVariant(scene: THREE.Object3D, meshNamePrefix?: string): number {
   const meshes: THREE.Mesh[] = [];
   scene.traverse((object) => {
@@ -193,12 +211,19 @@ export function attachWeaponMount(mount: WeaponMount, socket: THREE.Object3D): v
   socket.add(mount.root);
 }
 
-export function createOffHandGripTarget(mount: WeaponMount, gripOffset: number): THREE.Object3D {
+export function createOffHandGripTarget(
+  mount: WeaponMount,
+  gripOffset: number,
+  maximumDistance = 0.22,
+  towardTip = false,
+): THREE.Object3D {
   const gripTarget = new THREE.Object3D();
   gripTarget.name = 'OffHandGrip';
   gripTarget.position.copy(mount.gripToTip)
     .normalize()
-    .multiplyScalar(-Math.min(gripOffset * 0.8, 0.22) / mount.worldScale);
+    .multiplyScalar((towardTip ? 1 : -1)
+      * Math.min(gripOffset * 0.8, maximumDistance)
+      / mount.worldScale);
   mount.root.add(gripTarget);
   return gripTarget;
 }

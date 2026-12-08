@@ -110,7 +110,7 @@ const CC0_DARK_FANTASY_SWORDS: readonly WeaponAssetConfig[] = [
     description: 'A broad, dark greatsword. Uses the shared Knight sword animation set.',
     rarity: 'Epic', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.2, attackSpeed: 0.84, reach: 1.24, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'max-y', targetHeight: 1.55, gripOffset: 0.19, firstPersonScale: 0.7 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', lengthDirection: [0, -1, 1], gripEnd: 'min', targetHeight: 1.55, gripOffset: 0.19, firstPersonScale: 0.7 },
   },
   {
     id: 'cracked-exile-blade', displayName: 'Cracked Exile Blade', category: 'sword',
@@ -128,7 +128,7 @@ const CC0_DARK_FANTASY_SWORDS: readonly WeaponAssetConfig[] = [
     description: 'A red-inlaid greatsword with a striking dark silhouette.',
     rarity: 'Epic', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.22, attackSpeed: 0.82, reach: 1.27, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'max-y', targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.68 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', lengthDirection: [0, -1, 1], gripEnd: 'min', targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.68 },
   },
   {
     id: 'cursed-claymore', displayName: 'Cursed Claymore', category: 'greatsword',
@@ -137,7 +137,7 @@ const CC0_DARK_FANTASY_SWORDS: readonly WeaponAssetConfig[] = [
     description: 'A broad, rune-marked claymore with luminous red details in its source material.',
     rarity: 'Epic', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.24, attackSpeed: 0.8, reach: 1.26, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'max-y', targetHeight: 1.52, gripOffset: 0.19, firstPersonScale: 0.7 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', targetHeight: 1.52, gripOffset: 0.19, firstPersonScale: 0.7 },
   },
   {
     id: 'death-goddess-blade', displayName: 'Death Goddess Blade', category: 'sword',
@@ -164,7 +164,7 @@ const CC0_DARK_FANTASY_SWORDS: readonly WeaponAssetConfig[] = [
     description: 'A bright, ornate greatsword with blue accents in its source materials.',
     rarity: 'Legendary', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.25, attackSpeed: 0.82, reach: 1.28, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'max-y', targetHeight: 1.6, gripOffset: 0.2, firstPersonScale: 0.68 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', lengthDirection: [1, -1, 0], gripEnd: 'min', targetHeight: 1.6, gripOffset: 0.2, firstPersonScale: 0.68 },
   },
   {
     id: 'rusted-estoc', displayName: 'Rusted Estoc', category: 'sword',
@@ -191,7 +191,7 @@ const CC0_DARK_FANTASY_SWORDS: readonly WeaponAssetConfig[] = [
     description: 'A black greatsword with vivid blue void detailing in its source materials.',
     rarity: 'Legendary', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.26, attackSpeed: 0.8, reach: 1.3, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'max-y', targetHeight: 1.58, gripOffset: 0.2, firstPersonScale: 0.68 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', lengthDirection: [0, -1, 1], gripEnd: 'min', targetHeight: 1.58, gripOffset: 0.2, firstPersonScale: 0.68 },
   },
 ];
 
@@ -409,7 +409,7 @@ export const EQUIPPABLE_WEAPONS: Readonly<Record<string, WeaponAssetConfig>> = {
     attachment: {
       socketName: 'hand_R',
       targetHeight: 1.1,
-      gripEnd: 'max',
+      gripEnd: 'min',
       lengthAxis: 'z',
       lengthDirection: [0, -1, 1],
       gripOffset: 0.22,

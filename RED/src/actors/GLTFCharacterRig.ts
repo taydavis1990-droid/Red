@@ -118,6 +118,7 @@ export class GLTFCharacterRig implements CharacterRig {
   private recoilPitch = 0;
   private recoilRoll = 0;
   private twoHandGripTarget: THREE.Object3D | null = null;
+  private twoHandWeaponWristHeightOffset: number | undefined;
   private previousTwoHandGripPose: {
     upperArm: THREE.Quaternion;
     forearm: THREE.Quaternion;
@@ -273,8 +274,14 @@ export class GLTFCharacterRig implements CharacterRig {
     return (this.attackActions.get('attack')?.length ?? 0) > 0;
   }
 
-  setTwoHandGripTarget(target: THREE.Object3D | null): void {
+  setTwoHandGripTarget(target: THREE.Object3D | null, wristHeightOffset?: number): void {
     this.twoHandGripTarget = target;
+    this.twoHandWeaponWristHeightOffset = target ? wristHeightOffset : undefined;
+  }
+
+  refreshTwoHandGrip(): void {
+    this.restoreTwoHandGripPose();
+    this.applyTwoHandGrip();
   }
 
   update(
@@ -450,6 +457,28 @@ export class GLTFCharacterRig implements CharacterRig {
       weaponUpperArm: weaponUpperArm.quaternion.clone(),
     };
 
+    const wristHeightOffset = this.twoHandWeaponWristHeightOffset;
+    if (wristHeightOffset !== undefined) {
+      const weaponArmPivot = weaponUpperArm.parent instanceof THREE.Bone
+        ? weaponUpperArm.parent
+        : weaponUpperArm;
+      const weaponShoulder = weaponArmPivot.getWorldPosition(new THREE.Vector3());
+      const weaponWrist = weaponHand.getWorldPosition(new THREE.Vector3());
+      const armLength = weaponShoulder.distanceTo(weaponWrist);
+      const verticalOffset = wristHeightOffset;
+      if (armLength > Math.abs(verticalOffset) + 1e-4) {
+        const horizontalDirection = weaponWrist.sub(weaponShoulder);
+        horizontalDirection.y = 0;
+        if (horizontalDirection.lengthSq() <= 1e-8) horizontalDirection.set(0, 0, 1);
+        horizontalDirection.normalize();
+        const horizontalReach = Math.sqrt(armLength ** 2 - verticalOffset ** 2);
+        const desiredWeaponWrist = weaponShoulder
+          .addScaledVector(horizontalDirection, horizontalReach)
+          .add(new THREE.Vector3(0, verticalOffset, 0));
+        this.rotateArmToward(weaponArmPivot, weaponHand, desiredWeaponWrist);
+      }
+    }
+
     const maximumReach = upperArmLength + forearmLength - 0.025;
     for (let iteration = 0; iteration < 8; iteration++) {
       this.model.updateWorldMatrix(true, true);
@@ -460,6 +489,10 @@ export class GLTFCharacterRig implements CharacterRig {
       if (distance <= maximumReach) break;
 
       const correction = offset.normalize().multiplyScalar(distance - maximumReach);
+      if (wristHeightOffset !== undefined) {
+        correction.y = 0;
+        if (correction.lengthSq() <= 1e-8) break;
+      }
       const weaponShoulder = weaponUpperArm.getWorldPosition(new THREE.Vector3());
       const currentWeaponWrist = weaponHand.getWorldPosition(new THREE.Vector3());
       const desiredWeaponWrist = currentWeaponWrist.sub(correction);

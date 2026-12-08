@@ -107,6 +107,7 @@ export const GRAB3D_DWARF: RiggedCharacterAssetConfig = {
     ],
   },
   attackBoneNames: [
+    'Hips',
     'Spine',
     'Spine01',
     'Spine02',
