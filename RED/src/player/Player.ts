@@ -28,7 +28,7 @@ import {
   createWeaponMount,
   filterWeaponVariant,
   getWeaponGripPlacement,
-  orientDwarfAxeTipUp,
+  getAxeMountOrientation,
 } from './WeaponMount';
 import {
   dodgeTravelFraction,
@@ -95,6 +95,7 @@ export class Player {
     loaded: LoadedModel;
     root: THREE.Group;
     gripToTip: THREE.Vector3;
+    headDirection: THREE.Vector3 | null;
     worldScale: number;
     attachment: WeaponAttachmentConfig;
     category: WeaponCategory;
@@ -646,6 +647,7 @@ export class Player {
         loaded: thirdPerson,
         root: thirdPersonMount.root,
         gripToTip: thirdPersonMount.gripToTip,
+        headDirection: thirdPersonMount.headDirection,
         worldScale: thirdPersonMount.worldScale,
         attachment: config.attachment,
         category: config.category,
@@ -758,13 +760,19 @@ export class Player {
     const placement = getWeaponGripPlacement(rig, socket, weapon.attachment);
     if (this.character.race === 'Dwarf'
       && weapon.category === 'axe'
-      && weapon.twoHandGripSupported) {
-      placement.direction.copy(orientDwarfAxeTipUp(rig, socket, placement.direction));
+      && weapon.headDirection) {
+      weapon.root.quaternion.copy(getAxeMountOrientation(
+        rig,
+        socket,
+        weapon.gripToTip,
+        weapon.headDirection,
+      ));
+    } else {
+      weapon.root.quaternion.setFromUnitVectors(
+        weapon.gripToTip,
+        placement.direction,
+      );
     }
-    weapon.root.quaternion.setFromUnitVectors(
-      weapon.gripToTip,
-      placement.direction,
-    );
     weapon.root.position.copy(placement.position);
     attachWeaponMount(weapon, socket);
     if (weapon === this.thirdPersonWeapon) {
@@ -968,18 +976,16 @@ export class Player {
     if (this.visualRig instanceof GLTFCharacterRig
       && this.character.race === 'Dwarf'
       && weapon?.category === 'axe'
-      && weapon.twoHandGripSupported
-      && weaponSocket) {
-      const currentDirection = weapon.gripToTip.clone()
-        .applyQuaternion(weapon.root.quaternion);
-      const minimumUpDot = this.attackPending || this.attackEffectRemaining > 0 ? -0.15 : 0.35;
-      const direction = orientDwarfAxeTipUp(
+      && weapon.headDirection
+      && weaponSocket
+      && !this.attackPending
+      && this.attackEffectRemaining <= 0) {
+      weapon.root.quaternion.copy(getAxeMountOrientation(
         this.visualRig.model,
         weaponSocket,
-        currentDirection,
-        minimumUpDot,
-      );
-      weapon.root.quaternion.setFromUnitVectors(weapon.gripToTip, direction);
+        weapon.gripToTip,
+        weapon.headDirection,
+      ));
       this.visualRig.refreshTwoHandGrip();
     }
     this.attackPending = false;

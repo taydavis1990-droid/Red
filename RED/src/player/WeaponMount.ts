@@ -4,6 +4,7 @@ import type { WeaponAttachmentConfig } from './WeaponConfig';
 export interface WeaponMount {
   root: THREE.Group;
   gripToTip: THREE.Vector3;
+  headDirection: THREE.Vector3 | null;
   bladeHilt: THREE.Vector3;
   bladeTip: THREE.Vector3;
   worldScale: number;
@@ -90,22 +91,37 @@ export function getWeaponGripPlacement(
   };
 }
 
-export function orientDwarfAxeTipUp(
+export function getAxeMountOrientation(
   rig: THREE.Object3D,
   socket: THREE.Object3D,
-  direction: THREE.Vector3,
-  minimumUpDot = 0.98,
-): THREE.Vector3 {
+  shaftDirection: THREE.Vector3,
+  headDirection: THREE.Vector3,
+): THREE.Quaternion {
   const rigRotation = rig.getWorldQuaternion(new THREE.Quaternion());
-  const socketRotation = socket.getWorldQuaternion(new THREE.Quaternion());
-  const directionInRig = direction.clone()
-    .applyQuaternion(socketRotation)
-    .applyQuaternion(rigRotation.clone().invert());
-  directionInRig.y = Math.max(directionInRig.y, minimumUpDot);
-  return directionInRig.normalize()
+  const socketInverse = socket.getWorldQuaternion(new THREE.Quaternion()).invert();
+  const targetShaft = new THREE.Vector3(0, 1, 0)
     .applyQuaternion(rigRotation)
-    .applyQuaternion(socketRotation.clone().invert())
-    .normalize();
+    .applyQuaternion(socketInverse);
+  const targetHead = new THREE.Vector3(0, 0, 1)
+    .applyQuaternion(rigRotation)
+    .applyQuaternion(socketInverse);
+
+  const makeFrame = (shaft: THREE.Vector3, head: THREE.Vector3): THREE.Matrix4 => {
+    const y = shaft.clone().normalize();
+    const x = head.clone().addScaledVector(y, -head.dot(y));
+    if (x.lengthSq() <= 1e-8) {
+      throw new Error('The axe head direction must be perpendicular to its shaft.');
+    }
+    x.normalize();
+    const z = new THREE.Vector3().crossVectors(x, y).normalize();
+    x.crossVectors(y, z).normalize();
+    return new THREE.Matrix4().makeBasis(x, y, z);
+  };
+  const sourceFrame = makeFrame(shaftDirection, headDirection);
+  const targetFrame = makeFrame(targetShaft, targetHead);
+  const sourceRotation = new THREE.Quaternion().setFromRotationMatrix(sourceFrame);
+  const targetRotation = new THREE.Quaternion().setFromRotationMatrix(targetFrame);
+  return targetRotation.multiply(sourceRotation.invert());
 }
 
 export function filterWeaponVariant(scene: THREE.Object3D, meshNamePrefix?: string): number {
@@ -180,6 +196,11 @@ export function createWeaponMount(
   const parentWorldInverse = parentWorldMatrix.clone().invert();
   const mountPointInParent = mountPoint.clone().applyMatrix4(parentWorldInverse);
   const gripToTip = axis.clone().transformDirection(parentWorldInverse);
+  const headDirection = attachment.headDirection
+    ? new THREE.Vector3(...attachment.headDirection)
+      .transformDirection(scene.matrixWorld)
+      .transformDirection(parentWorldInverse)
+    : null;
   const assetOffset = new THREE.Group();
   assetOffset.position.copy(mountPointInParent).negate();
   assetOffset.add(scene);
@@ -191,7 +212,7 @@ export function createWeaponMount(
   const worldScale = (attachment.targetHeight * scaleMultiplier) / length;
   root.scale.setScalar(worldScale);
   root.add(assetOffset);
-  return { root, gripToTip, bladeHilt, bladeTip, worldScale };
+  return { root, gripToTip, headDirection, bladeHilt, bladeTip, worldScale };
 }
 
 export function attachWeaponMount(mount: WeaponMount, socket: THREE.Object3D): void {

@@ -11,6 +11,7 @@ export interface WeaponAttachmentConfig {
   gripEnd: WeaponGripEnd;
   lengthAxis: WeaponLengthAxis;
   lengthDirection?: readonly [number, number, number];
+  headDirection?: readonly [number, number, number];
   /** Source-model distance from the grip end to the center of the palm. */
   gripOffset: number;
   targetHeight: number;
@@ -239,7 +240,7 @@ const ANIME_WEAPONS: readonly WeaponAssetConfig[] = [
     description: 'A crescent-bladed anime axe from the CC0 Anime Axe Kit.',
     rarity: 'Epic', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.2, attackSpeed: 0.86, reach: 1.2, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', targetHeight: 1.58, gripOffset: 0.3, firstPersonScale: 0.7 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', headDirection: [-1, 0, 0], targetHeight: 1.58, gripOffset: 0.3, firstPersonScale: 0.7 },
   },
   {
     id: 'halo-wing-axe', displayName: 'Halo Wing Axe',
@@ -248,7 +249,7 @@ const ANIME_WEAPONS: readonly WeaponAssetConfig[] = [
     description: 'A winged anime axe from the CC0 Anime Axe Kit.',
     rarity: 'Epic', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.22, attackSpeed: 0.84, reach: 1.22, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.7 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', headDirection: [-1, 0, 0], targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.7 },
   },
   {
     id: 'machine-hub-axe', displayName: 'Machine Hub Axe',
@@ -257,7 +258,7 @@ const ANIME_WEAPONS: readonly WeaponAssetConfig[] = [
     description: 'A mechanical anime axe from the CC0 Anime Axe Kit.',
     rarity: 'Epic', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.24, attackSpeed: 0.82, reach: 1.22, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.7 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', headDirection: [1, 0, 0], targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.7 },
   },
   {
     id: 'dusk-serrated-axe', displayName: 'Dusk Serrated Axe',
@@ -266,7 +267,7 @@ const ANIME_WEAPONS: readonly WeaponAssetConfig[] = [
     description: 'A serrated anime axe from the CC0 Anime Axe Kit.',
     rarity: 'Legendary', handedness: 'two-handed', twoHandGripSupported: true,
     damageMultiplier: 1.26, attackSpeed: 0.8, reach: 1.24, animationStyle: 'greatsword',
-    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.7 },
+    attachment: { socketName: 'hand_R', lengthAxis: 'y', gripEnd: 'min-y', headDirection: [1, 0, 0], targetHeight: 1.58, gripOffset: 0.19, firstPersonScale: 0.7 },
   },
 ];
 

@@ -124,6 +124,7 @@ const HEAVY_ATTACKS: readonly AttackDefinition[] = [
   {
     name: 'DwarfSwordHeavyA',
     duration: 0.92,
+    poseScale: 0.98,
     strikeProgress: 0.44,
     windup: {
       Hips: [0, 0.18, 0],
@@ -155,6 +156,7 @@ const HEAVY_ATTACKS: readonly AttackDefinition[] = [
   {
     name: 'DwarfSwordHeavyB',
     duration: 0.95,
+    poseScale: 0.98,
     strikeProgress: 0.45,
     windup: {
       Hips: [0, -0.2, 0],
@@ -186,6 +188,7 @@ const HEAVY_ATTACKS: readonly AttackDefinition[] = [
   {
     name: 'DwarfSwordHeavyC',
     duration: 0.98,
+    poseScale: 0.98,
     strikeProgress: 0.46,
     windup: {
       Hips: [0, 0.22, 0],
@@ -228,7 +231,7 @@ function createAttackClip(definition: AttackDefinition, bones: Map<string, THREE
     const bone = bones.get(name);
     if (!bone) throw new Error(`The Dwarf combat animation bone "${name}" is missing.`);
     const values = keyframes.flatMap(({ pose }) => {
-      const scale = definition.poseScale ?? 0.72;
+      const scale = definition.poseScale ?? 1;
       const [x, y, z] = pose[name] ?? [0, 0, 0];
       const rotation: BoneRotation = [x * scale, y * scale, z * scale];
       const offset = new THREE.Quaternion().setFromEuler(
