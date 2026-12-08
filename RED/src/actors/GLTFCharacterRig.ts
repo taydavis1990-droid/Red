@@ -325,6 +325,7 @@ export class GLTFCharacterRig implements CharacterRig {
       this.playTransient(transient, attackSequence);
     }
     else if (this.activeTransient && this.activeTransient !== 'death' && !this.activeAction?.isRunning()) {
+      this.activeAction?.fadeOut(0.12);
       this.activeTransient = null;
       this.activeAction = null;
     }
